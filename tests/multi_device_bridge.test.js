@@ -50,7 +50,17 @@ test('Cognitive Tools: escalateToDeepThinking returns Extended Thinking status',
   assert.equal(res.status, 'SUCCESS');
   assert.equal(res.action, 'escalateToDeepThinking');
   assert.equal(res.mode, 'DEEP_THINKING_ACTIVE');
-  assert.equal(res.model, 'models/gemini-3.8-live-extended-thinking');
+  assert.equal(res.model, 'models/gemini-4-live');
+  assert.equal(res.thinkingLevel, 'high');
+});
+
+test('Live Voice Engine: defaults to Gemini 4 Live model configuration', () => {
+  const { LIVE_MODELS, LiveVoiceSession } = require('../src/core/Live_Voice_Engine');
+  assert.equal(LIVE_MODELS.TIER_1_SPEED, 'models/gemini-4-live');
+  assert.equal(LIVE_MODELS.TIER_DEEP_THINK, 'models/gemini-4-live');
+
+  const session = new LiveVoiceSession('test_gemini_4_live', null);
+  assert.equal(session.currentModel, 'models/gemini-4-live');
 });
 
 test('Device Clients: multi-device sendCommand handles offline routing cleanly', async () => {
@@ -344,4 +354,101 @@ test('Live Voice Engine: handleClientVideoStart, handleClientVideoStop, and fram
   } finally {
     session.close();
   }
+});
+
+test('Live Voice Engine: captures sessionResumptionUpdate.newHandle and resets on model failover', async () => {
+  const { LIVE_MODELS, LiveVoiceSession } = require('../src/core/Live_Voice_Engine');
+  const session = new LiveVoiceSession('TEST_RESUMPTION', null);
+
+  try {
+    await session._handleGoogleMessage(Buffer.from(JSON.stringify({
+      sessionResumptionUpdate: { newHandle: 'handle_v4_abc123', resumable: true }
+    })));
+    assert.equal(session._resumptionHandle, 'handle_v4_abc123');
+
+    // Non-resumable updates must not clobber a valid handle
+    await session._handleGoogleMessage(Buffer.from(JSON.stringify({
+      sessionResumptionUpdate: { newHandle: 'handle_invalid', resumable: false }
+    })));
+    assert.equal(session._resumptionHandle, 'handle_v4_abc123');
+
+    // Simulate failover switching from TIER_1_SPEED to TIER_2_MARATHON on attempt >= 3
+    session.isActive = true;
+    session.reconnectAttempts = 2;
+    session._connectGoogleWs = async () => {};
+    await session._handleFailover(1006, 'test failover');
+    assert.equal(session.currentModel, LIVE_MODELS.TIER_2_MARATHON);
+    assert.equal(session._resumptionHandle, null);
+  } finally {
+    session.close();
+  }
+});
+
+test('Live Voice Engine: gates LISTENING status while interactionStatus is IN_PROGRESS', async () => {
+  const { LiveVoiceSession } = require('../src/core/Live_Voice_Engine');
+  const sent = [];
+  const fakeClientWs = {
+    deviceType: 'mobile',
+    readyState: 1,
+    send: (raw) => sent.push(JSON.parse(raw))
+  };
+  const session = new LiveVoiceSession('TEST_INTERACTION_STATUS', fakeClientWs);
+
+  try {
+    // Filler turn ends while background reasoning/tool is still IN_PROGRESS
+    await session._handleGoogleMessage(Buffer.from(JSON.stringify({
+      serverContent: { turnComplete: true, interactionStatus: 'IN_PROGRESS' }
+    })));
+    assert.equal(session.interactionStatus, 'IN_PROGRESS');
+    const statusesDuringWork = sent.filter(m => m.type === 'CALL_STATUS_UPDATE').map(m => m.status).filter(Boolean);
+    assert.deepEqual(statusesDuringWork, ['PROCESSING']);
+
+    // Final synthesis completes with interactionStatus IDLE
+    sent.length = 0;
+    await session._handleGoogleMessage(Buffer.from(JSON.stringify({
+      serverContent: { turnComplete: true, interactionStatus: 'IDLE' }
+    })));
+    assert.equal(session.interactionStatus, 'IDLE');
+    const statusesAfterDone = sent.filter(m => m.type === 'CALL_STATUS_UPDATE').map(m => m.status).filter(Boolean);
+    assert.deepEqual(statusesAfterDone, ['LISTENING']);
+  } finally {
+    session.close();
+  }
+});
+
+test('Live Voice Engine: dispatches screen share notices via contextUpdate preserving base prompt', () => {
+  const { LiveVoiceSession } = require('../src/core/Live_Voice_Engine');
+  const googleSent = [];
+  const session = new LiveVoiceSession('TEST_CONTEXT_UPDATE', { deviceType: 'desktop', readyState: 1, send: () => {} });
+
+  try {
+    session.isSetupComplete = true;
+    session._baseSystemPrompt = 'BASE_NEXA_PROMPT';
+    session.googleWs = {
+      readyState: 1,
+      send: (raw) => googleSent.push(JSON.parse(raw)),
+      close: () => {}
+    };
+
+    session.handleClientVideoStart();
+    assert.equal(googleSent.length, 1);
+    assert.ok(googleSent[0].contextUpdate, 'Must send contextUpdate instead of clientContent');
+    assert.ok(googleSent[0].contextUpdate.systemInstruction.parts[0].text.startsWith('BASE_NEXA_PROMPT'));
+    assert.match(googleSent[0].contextUpdate.systemInstruction.parts[0].text, /AKTIF/);
+
+    session.handleClientVideoStop();
+    assert.equal(googleSent.length, 2);
+    assert.ok(googleSent[1].contextUpdate);
+    assert.ok(googleSent[1].contextUpdate.systemInstruction.parts[0].text.startsWith('BASE_NEXA_PROMPT'));
+    assert.match(googleSent[1].contextUpdate.systemInstruction.parts[0].text, /dimatikan/);
+  } finally {
+    session.close();
+  }
+});
+
+test('Live Voice Engine: resolveThinkingLevel defaults safely across desktop and mobile', () => {
+  const { resolveThinkingLevel } = require('../src/core/Live_Voice_Engine');
+  assert.equal(resolveThinkingLevel({ deviceType: 'desktop' }), 'minimal');
+  assert.equal(resolveThinkingLevel({ deviceType: 'mobile' }), 'minimal');
+  assert.equal(resolveThinkingLevel(null), 'minimal');
 });

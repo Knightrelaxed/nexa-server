@@ -2082,7 +2082,8 @@ async function executeLiveTool(toolName, args = {}, context = {}) {
           status: 'SUCCESS',
           action: 'escalateToDeepThinking',
           mode: 'DEEP_THINKING_ACTIVE',
-          model: 'models/gemini-3.8-live-extended-thinking',
+          model: 'models/gemini-4-live',
+          thinkingLevel: 'high',
           message: 'Mode penalaran mendalam (Extended Thinking) aktif. Lakukan analisis bertingkat langkah demi langkah sebelum menyimpulkan jawaban.'
         };
       }

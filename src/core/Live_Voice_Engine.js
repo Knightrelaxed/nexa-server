@@ -45,10 +45,33 @@ const GOOGLE_KEYS = [
 // Dual-Tier Live Models
 // ────────────────────────────────────────────────────────────────────────────
 const LIVE_MODELS = {
-  TIER_1_SPEED:    'models/gemini-3.8-live',                   // Flagship Gemini 3.8 Live (sub-second speech)
-  TIER_DEEP_THINK: 'models/gemini-3.8-live-extended-thinking',  // Deep Reasoning & Heavy Cognitive Analysis
+  TIER_1_SPEED:    'models/gemini-4-live',                   // Flagship Gemini 4 Live (0.39s TTFA, unified speed + reasoning)
+  TIER_DEEP_THINK: 'models/gemini-4-live',                   // Unified Gemini 4 Live (supports thinkingLevel: low/medium/high)
   TIER_2_MARATHON: 'models/gemini-3.1-flash-live-preview'      // Rock-solid speed failover tier
 };
+
+const VALID_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high']);
+
+/**
+ * Resolve Gemini 4 Live thinkingLevel per device profile.
+ * Desktop Windows Bridge sessions read GEMINI_LIVE_DESKTOP_THINKING_LEVEL;
+ * mobile/daily calls read GEMINI_LIVE_THINKING_LEVEL.
+ */
+function resolveThinkingLevel(clientWs) {
+  const isDesktop = clientWs?.deviceType === 'desktop';
+  const raw = isDesktop ? env.GEMINI_LIVE_DESKTOP_THINKING_LEVEL : env.GEMINI_LIVE_THINKING_LEVEL;
+  const normalized = String(raw || '').trim().toLowerCase();
+  return VALID_THINKING_LEVELS.has(normalized) ? normalized : 'minimal';
+}
+
+const VIDEO_ACTIVE_PROMPT_NOTE =
+  '[Status Sistem]: Fitur berbagi layar (screen sharing) saat ini AKTIF dan terhubung secara real-time. ' +
+  'Anda DAPAT melihat seluruh tampilan layar/kamera Tuan. Jangan katakan berbagi layar tidak aktif. ' +
+  'Analisis dan jawab pertanyaan Tuan berdasarkan apa yang tampil pada layar.';
+
+const VIDEO_STOPPED_PROMPT_NOTE =
+  '[Status Sistem]: Fitur berbagi layar telah dimatikan oleh Tuan. Anda saat ini TIDAK dapat melihat layar atau kamera Tuan. ' +
+  'Jika Tuan bertanya seputar tampilan layar, beri tahu secara jujur dan lugas bahwa berbagi layar sudah tidak aktif.';
 
 // Configurable barge-in RMS threshold (optimized for normal speech vs ambient noise)
 const BARGE_IN_RMS_THRESHOLD = (process.env.NEXA_BARGE_IN_RMS ?? '') !== '' ? Number(process.env.NEXA_BARGE_IN_RMS) : 450;
@@ -184,6 +207,9 @@ class LiveVoiceSession {
     this.googleWs          = null;
     this.currentKeyIndex   = 0;
     this.currentModel      = LIVE_MODELS.TIER_1_SPEED;
+    this.thinkingLevel     = resolveThinkingLevel(clientWs);
+    this.interactionStatus = 'IDLE';
+    this._baseSystemPrompt = '';
     this.isActive          = false;
     this.isSetupComplete   = false;
     this.isReconnecting    = false;
@@ -302,6 +328,7 @@ class LiveVoiceSession {
     this.isSetupComplete     = false;
     this.isExecutingTool     = false;
     this.isWaitingToolReply  = false;
+    this.interactionStatus   = 'IDLE';
     if (this._toolSafetyTimer) {
       clearTimeout(this._toolSafetyTimer);
       this._toolSafetyTimer = null;
@@ -675,25 +702,37 @@ class LiveVoiceSession {
       recentChatBlock +
       reconnectCallContextBlock;
 
+    this._baseSystemPrompt = fullSystemPrompt;
+    const effectiveSystemPrompt = this.isScreenSharingActive
+      ? `${fullSystemPrompt}\n\n${VIDEO_ACTIVE_PROMPT_NOTE}`
+      : fullSystemPrompt;
+
     const elapsed = Date.now() - buildStart;
-    console.log(`[LIVE-VOICE] Setup payload built in ${elapsed}ms. Prompt: ${fullSystemPrompt.length} chars. Tools: ${LIVE_TOOL_DECLARATIONS.length}. Sending...`);
+    console.log(`[LIVE-VOICE] Setup payload built in ${elapsed}ms. Prompt: ${effectiveSystemPrompt.length} chars. Thinking: ${this.thinkingLevel}. Tools: ${LIVE_TOOL_DECLARATIONS.length}. Sending...`);
+
+    const generationConfig = {
+      responseModalities: ['AUDIO'],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: env.GEMINI_LIVE_VOICE || 'Lyra'
+          }
+        },
+        languageCode: 'id-ID'
+      }
+    };
+
+    // Gemini 4 Live supports unified thinkingConfig; keep minimal unless overridden via env
+    if (this.currentModel === LIVE_MODELS.TIER_1_SPEED) {
+      generationConfig.thinkingConfig = { thinkingLevel: this.thinkingLevel };
+    }
 
     const setupPayload = {
       setup: {
         model: this.currentModel,
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: env.GEMINI_LIVE_VOICE || 'Lyra'
-              }
-            },
-            languageCode: 'id-ID'
-          }
-        },
+        generationConfig,
         systemInstruction: {
-          parts: [{ text: fullSystemPrompt }]
+          parts: [{ text: effectiveSystemPrompt }]
         },
         tools: [
           { functionDeclarations: LIVE_TOOL_DECLARATIONS }
@@ -707,7 +746,7 @@ class LiveVoiceSession {
             startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
             endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
             prefixPaddingMs: 300,
-            silenceDurationMs: 800
+            silenceDurationMs: env.GEMINI_LIVE_SILENCE_MS || 800
           }
         },
         // T5 FIX: Session resumption — survives reconnects within the same logical session
@@ -715,7 +754,10 @@ class LiveVoiceSession {
           ? { handle: this._resumptionHandle }
           : {},
         contextWindowCompression: {
-          slidingWindow: {}
+          triggerTokens: 64000,
+          slidingWindow: {
+            targetTokens: 32000
+          }
         }
       }
     };
@@ -750,8 +792,10 @@ class LiveVoiceSession {
       }
 
       // T5 FIX: Persist session resumption handle across reconnects
-      if (msg.sessionResumptionUpdate?.resumptionHandle) {
-        this._resumptionHandle = msg.sessionResumptionUpdate.resumptionHandle;
+      // Gemini Live v1beta emits `newHandle` (legacy docs also mention `resumptionHandle`)
+      const resumptionHandle = msg.sessionResumptionUpdate?.newHandle || msg.sessionResumptionUpdate?.resumptionHandle;
+      if (resumptionHandle && msg.sessionResumptionUpdate?.resumable !== false) {
+        this._resumptionHandle = resumptionHandle;
         console.log('[LIVE-VOICE] Session resumption handle updated.');
       }
 
@@ -1003,6 +1047,13 @@ class LiveVoiceSession {
           }
         }
 
+        if (msg.serverContent.interactionStatus) {
+          this.interactionStatus = msg.serverContent.interactionStatus;
+          if (this.interactionStatus === 'IN_PROGRESS') {
+            this._pendingResponseSince = Date.now();
+          }
+        }
+
         // If turnComplete is reached, finalize assistant turn text and reset to LISTENING
         if (msg.serverContent.turnComplete) {
           this._visualTurnInjected = false;
@@ -1026,9 +1077,16 @@ class LiveVoiceSession {
           }
           this.currentTurnAssistantText = '';
 
-          // Gating logic: Do not revert to LISTENING if tool execution or post-tool speech synthesis is active
-          if (this.isExecutingTool || hasToolCall) {
-            console.log(`[LIVE-VOICE] turnComplete received while tool execution is active (isExecutingTool=${this.isExecutingTool}, hasToolCall=${hasToolCall}). Preserving PROCESSING status.`);
+          // Gating logic: Do not revert to LISTENING if tool execution, post-tool synthesis, or background reasoning (IN_PROGRESS) is active
+          const isBackgroundInProgress = this.interactionStatus === 'IN_PROGRESS';
+          if (this.isExecutingTool || hasToolCall || isBackgroundInProgress) {
+            console.log(`[LIVE-VOICE] turnComplete received while work is active (isExecutingTool=${this.isExecutingTool}, hasToolCall=${hasToolCall}, interactionStatus=${this.interactionStatus}). Preserving PROCESSING status.`);
+            if (isBackgroundInProgress && !this.isEndingCall) {
+              this._sendToClient({
+                type: 'CALL_STATUS_UPDATE',
+                status: 'PROCESSING'
+              });
+            }
           } else if (!this.isEndingCall) {
             if (this._toolSafetyTimer) {
               clearTimeout(this._toolSafetyTimer);
@@ -1045,11 +1103,17 @@ class LiveVoiceSession {
         }
 
         // If turnComplete is reached AND call is marked to end, ONLY close after farewell speech was actually generated.
-        // Ignore the pre-tool turnComplete that Gemini emits immediately after invoking endCall.
+        // Ignore the pre-tool turnComplete that Gemini emits immediately after invoking endCall,
+        // and wait if background reasoning is still IN_PROGRESS.
         if (msg.serverContent.turnComplete && this.isEndingCall && !this._farewellSignaled) {
-          const isStillWaitingForFarewell = this.isExecutingTool || hasToolCall || this.isWaitingToolReply || !this.hasFarewellOutput;
+          const isStillWaitingForFarewell =
+            this.isExecutingTool ||
+            hasToolCall ||
+            this.isWaitingToolReply ||
+            this.interactionStatus === 'IN_PROGRESS' ||
+            !this.hasFarewellOutput;
           if (isStillWaitingForFarewell) {
-            console.log(`[LIVE-VOICE] Ignoring pre-farewell turnComplete (isExecutingTool=${this.isExecutingTool}, isWaitingToolReply=${this.isWaitingToolReply}, hasFarewellOutput=${this.hasFarewellOutput}). Waiting for farewell speech.`);
+            console.log(`[LIVE-VOICE] Ignoring pre-farewell turnComplete (isExecutingTool=${this.isExecutingTool}, isWaitingToolReply=${this.isWaitingToolReply}, interactionStatus=${this.interactionStatus}, hasFarewellOutput=${this.hasFarewellOutput}). Waiting for farewell speech.`);
           } else {
             this._farewellSignaled = true;
             cancelEndCallSafetyTimer();
@@ -1177,19 +1241,21 @@ class LiveVoiceSession {
         }
 
         if (this._toolSafetyTimer) clearTimeout(this._toolSafetyTimer);
-        // Tool gating safety release: after 10 seconds max, unblock mic and return to LISTENING if Google stays silent
+        // Tool gating safety release: allow longer reasoning head-room when thinkingLevel > minimal
+        const toolSafetyTimeoutMs = this.thinkingLevel === 'minimal' ? 10000 : 25000;
         this._toolSafetyTimer = setTimeout(() => {
           if (this.isEndingCall) return;
           if (this.isExecutingTool || this.isWaitingToolReply) {
-            console.log('[LIVE-VOICE] Tool response timeout safety triggered (10s). Resetting to LISTENING.');
+            console.log(`[LIVE-VOICE] Tool response timeout safety triggered (${toolSafetyTimeoutMs / 1000}s). Resetting to LISTENING.`);
             this.isExecutingTool = false;
             this.isWaitingToolReply = false;
+            this.interactionStatus = 'IDLE';
             this._sendToClient({
               type: 'CALL_STATUS_UPDATE',
               status: 'LISTENING'
             });
           }
-        }, 10000);
+        }, toolSafetyTimeoutMs);
       }
 
     } catch (err) {
@@ -1209,6 +1275,7 @@ class LiveVoiceSession {
     this.isAssistantSpeaking = false;
     this.isExecutingTool = false;
     this.isWaitingToolReply = false;
+    this.interactionStatus = 'IDLE';
     this._flushUserTurn();
     if (this.currentTurnAssistantText && this.currentTurnAssistantText.trim()) {
       const interruptedText = this.currentTurnAssistantText.trim() + ' (terpotong ucapan Tuan)';
@@ -1483,6 +1550,38 @@ class LiveVoiceSession {
   }
 
   /**
+   * Synchronize screen sharing / visual stream state cleanly via contextUpdate (preferred)
+   * without polluting conversational user turns, preserving the full cached system prompt.
+   */
+  _dispatchVideoStateNotice(isActive) {
+    if (!this.googleWs || this.googleWs.readyState !== WebSocket.OPEN || !this.isSetupComplete) {
+      return;
+    }
+    const note = isActive ? VIDEO_ACTIVE_PROMPT_NOTE : VIDEO_STOPPED_PROMPT_NOTE;
+    const useContextUpdate = this.currentModel === LIVE_MODELS.TIER_1_SPEED && Boolean(this._baseSystemPrompt);
+    const payload = useContextUpdate
+      ? {
+          contextUpdate: {
+            systemInstruction: {
+              parts: [{ text: `${this._baseSystemPrompt}\n\n${note}` }]
+            }
+          }
+        }
+      : {
+          clientContent: {
+            turns: [{ role: 'user', parts: [{ text: note }] }],
+            turnComplete: false
+          }
+        };
+    try {
+      this.googleWs.send(JSON.stringify(payload));
+      console.log(`[LIVE-VOICE] 📢 Dispatched screen share ${isActive ? 'started' : 'stopped'} notice via ${useContextUpdate ? 'contextUpdate' : 'clientContent'}.`);
+    } catch (err) {
+      console.warn(`[LIVE-VOICE] Failed to dispatch video ${isActive ? 'start' : 'stop'} notice to Gemini:`, err.message);
+    }
+  }
+
+  /**
    * Handle explicit screen share / video start event from client.
    * Notifies Gemini Live session that visual feed is active and real-time.
    */
@@ -1490,27 +1589,7 @@ class LiveVoiceSession {
     console.log(`[LIVE-VOICE] 👁️ Screen sharing started by client for session [${this.sessionId}]`);
     this.isScreenSharingActive = true;
     this._visualTurnInjected = false;
-
-    // Explicitly notify Gemini Live session that visual feed is active and real-time
-    if (this.googleWs && this.googleWs.readyState === WebSocket.OPEN && this.isSetupComplete) {
-      const payload = {
-        clientContent: {
-          turns: [{
-            role: 'user',
-            parts: [
-              { text: '[Status Sistem]: Fitur berbagi layar (screen sharing) laptop Tuan saat ini AKTIF dan terhubung secara real-time. Anda DAPAT melihat seluruh tampilan layar Tuan. Jangan katakan berbagi layar tidak aktif. Analisis dan jawab pertanyaan Tuan berdasarkan apa yang tampil pada layar.' }
-            ]
-          }],
-          turnComplete: false
-        }
-      };
-      try {
-        this.googleWs.send(JSON.stringify(payload));
-        console.log('[LIVE-VOICE] 📢 Dispatched screen share started notice to Gemini.');
-      } catch (err) {
-        console.warn('[LIVE-VOICE] Failed to dispatch video start notice to Gemini:', err.message);
-      }
-    }
+    this._dispatchVideoStateNotice(true);
   }
 
   /**
@@ -1523,27 +1602,7 @@ class LiveVoiceSession {
     this.latestVisualFrame = null;
     this.latestVisualTimestamp = 0;
     this._visualTurnInjected = false;
-
-    // Explicitly notify Gemini Live session that visual feed is now inactive
-    if (this.googleWs && this.googleWs.readyState === WebSocket.OPEN && this.isSetupComplete) {
-      const payload = {
-        clientContent: {
-          turns: [{
-            role: 'user',
-            parts: [
-              { text: '[Status Sistem]: Fitur berbagi layar telah dimatikan oleh Tuan. Anda saat ini TIDAK dapat melihat layar atau kamera Tuan. Jika Tuan bertanya seputar tampilan layar, beri tahu secara jujur dan lugas bahwa berbagi layar sudah tidak aktif.' }
-            ]
-          }],
-          turnComplete: false
-        }
-      };
-      try {
-        this.googleWs.send(JSON.stringify(payload));
-        console.log('[LIVE-VOICE] 📢 Dispatched screen share stopped notice to Gemini.');
-      } catch (err) {
-        console.warn('[LIVE-VOICE] Failed to dispatch video stop notice to Gemini:', err.message);
-      }
-    }
+    this._dispatchVideoStateNotice(false);
   }
 
   /**
@@ -1625,6 +1684,8 @@ class LiveVoiceSession {
       if (this.reconnectAttempts >= 3 && this.currentModel === LIVE_MODELS.TIER_1_SPEED) {
         console.log(`[LIVE-VOICE] Switching to Tier 2 Marathon: ${LIVE_MODELS.TIER_2_MARATHON}`);
         this.currentModel = LIVE_MODELS.TIER_2_MARATHON;
+        // Resumption handles are model-scoped as well as project-scoped
+        this._resumptionHandle = null;
       }
 
       console.log(`[LIVE-VOICE] Reconnecting with Key Index ${this.currentKeyIndex}...`);
@@ -1708,9 +1769,10 @@ class LiveVoiceSession {
       }
 
       // Condition A2: Real pending turn (ASR transcript, tool response, greeting, or sustained loud speech)
-      // went unanswered by Google for >30s -> genuinely stuck generation!
+      // went unanswered by Google for >30s (or >45s during active background thinking) -> genuinely stuck generation!
+      const stuckLimitMs = (this.thinkingLevel !== 'minimal' || this.interactionStatus === 'IN_PROGRESS') ? 45000 : 30000;
       const pendingAgeMs = this._pendingResponseSince > 0 ? (now - this._pendingResponseSince) : 0;
-      if (pendingAgeMs > 30000 && googleSilentMs > 25000) {
+      if (pendingAgeMs > stuckLimitMs && googleSilentMs > 25000) {
         console.warn(`[LIVE-VOICE] Watchdog: Pending reply unanswered for ${Math.round(pendingAgeMs / 1000)}s (Google silent ${Math.round(googleSilentMs / 1000)}s) - triggering failover.`);
         this._handleFailover(1006, 'Google stuck reply timeout');
         return;
@@ -2207,6 +2269,8 @@ function getActiveSessionCount() {
 }
 
 module.exports = {
+  LIVE_MODELS,
+  resolveThinkingLevel,
   LiveVoiceSession,
   startLiveSession,
   getLiveSession,

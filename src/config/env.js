@@ -45,6 +45,21 @@ module.exports = {
   GEMINI_API_KEY_3: process.env.GEMINI_API_KEY_3,
   GEMINI_API_KEY_4: process.env.GEMINI_API_KEY_4,
   GEMINI_LIVE_VOICE: process.env.GEMINI_LIVE_VOICE || 'Lyra',
+  // Gemini 4 Live thinkingLevel ('minimal' | 'low' | 'medium' | 'high').
+  // Default remains 'minimal' because Google's Gemini 4 Live backend currently stalls
+  // toolCall emission in interactionStatus='IN_PROGRESS' when low/medium/high is active.
+  GEMINI_LIVE_THINKING_LEVEL: (() => {
+    const val = String(process.env.GEMINI_LIVE_THINKING_LEVEL || 'minimal').trim().toLowerCase();
+    return ['minimal', 'low', 'medium', 'high'].includes(val) ? val : 'minimal';
+  })(),
+  GEMINI_LIVE_DESKTOP_THINKING_LEVEL: (() => {
+    const val = String(process.env.GEMINI_LIVE_DESKTOP_THINKING_LEVEL || 'minimal').trim().toLowerCase();
+    return ['minimal', 'low', 'medium', 'high'].includes(val) ? val : 'minimal';
+  })(),
+  GEMINI_LIVE_SILENCE_MS: (() => {
+    const parsed = Number(process.env.GEMINI_LIVE_SILENCE_MS);
+    return Number.isFinite(parsed) && parsed >= 300 && parsed <= 3000 ? Math.round(parsed) : 800;
+  })(),
 
   // Groq Llama Accounts (1 to 4)
   GROQ_API_KEY_1: process.env.GROQ_API_KEY_1,
