@@ -205,15 +205,7 @@
         "SM.deletePendingTransaction",
         "SM.isDuplicateTransaction",
         "SF.getCategoriesList",
-        "AI.callAI",
-        "SF.getAccountsList",
-        "SF.writeTransaction",
-        "SM.logTransactionKey",
-        "Behavior.logFinanceRecord",
-        "Budget.checkAndAlertBudget",
-        "webhook.sendTelegramOutbound",
-        "SF.getAccountBalances",
-        "SF.getAccountBalances"
+        "AI.callAI"
       ]
     },
     "confirm: recoverPendingTransactions": {

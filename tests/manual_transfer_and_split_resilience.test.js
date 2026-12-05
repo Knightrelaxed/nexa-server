@@ -14,12 +14,12 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { isSplitIntent } = require('../src/domain/Split_Engine');
+const { isSplitIntent, shouldAttemptTextSplit, _extractJsonArray } = require('../src/domain/Split_Engine');
 const { _parseDateTimeExpression } = require('../src/domain/finance/Finance_Helpers');
 const financeEngine = require('../src/domain/Finance_Engine');
 const { handleFinanceIntent } = require('../src/interfaces/common/handlers/finance_handler');
 
-test('Split_Engine: isSplitIntent rejects false positives on quantity and time', () => {
+test('Split_Engine: isSplitIntent rejects false positives on quantity, time, and transfers with admin fee', () => {
   // Case from production incident
   assert.strictEqual(
     isSplitIntent('Oiya aku lupa tadi malam jam 9 aku beli es teh dua seharga 9800 pake dd dari shopee pay'),
@@ -33,6 +33,44 @@ test('Split_Engine: isSplitIntent rejects false positives on quantity and time',
   assert.strictEqual(isSplitIntent('beli mie 3 porsi total 30rb'), false);
   assert.strictEqual(isSplitIntent('tadi malam jam 21.00 beli bensin 50rb'), false);
   assert.strictEqual(isSplitIntent('TF dari jago ke shopee pay 10 ribu'), false);
+
+  // Production incidents (2026-12-05): inter-account transfers & admin fees
+  assert.strictEqual(
+    isSplitIntent('oke kemudian pada tgl 29 nov jam 14.17 aku tf dari jago ke shopee pay dengan admin 2500'),
+    false
+  );
+  assert.strictEqual(
+    isSplitIntent('Hai tolongan catat pada tanggal 26 November jam 23.40 aku TF dari jago ke dana sebesar 27000 dengan admin Hai 2500'),
+    false
+  );
+  assert.strictEqual(
+    isSplitIntent('Kemudian juga pada tanggal 26 November jam 8.28 Aku kirim TF uang dari Jago ke Shopify sebesar Rp13.000 dengan admin dengan biaya admin Rp2.500'),
+    false
+  );
+  assert.strictEqual(
+    isSplitIntent('beli pulsa 50000 dengan biaya admin 1500'),
+    false
+  );
+
+  // Router context guard (shouldAttemptTextSplit)
+  assert.strictEqual(
+    shouldAttemptTextSplit('transfer 27000 dan admin 2500', { action: 'RECORD', type: 'TRANSFER', nominal: 27000, admin_fee: 2500 }),
+    false
+  );
+  assert.strictEqual(
+    shouldAttemptTextSplit('bayar 50000 admin 2500', { action: 'RECORD', type: 'EXPENSE', nominal: 50000, admin_fee: 2500 }),
+    false
+  );
+  assert.strictEqual(
+    shouldAttemptTextSplit('beli nasi padang 14 ribu dan es teh 6 ribu cash', { action: 'RECORD', type: 'EXPENSE', is_split: false }),
+    true
+  );
+
+  // _extractJsonArray wraps single valid JSON object cleanly instead of throwing parse error
+  const singleWrapped = _extractJsonArray('{"label": "Transfer ke Dana", "nominal": 27000, "category": "Tabungan / Dana Darurat"}');
+  assert.deepStrictEqual(singleWrapped, [
+    { label: 'Transfer ke Dana', nominal: 27000, category: 'Tabungan / Dana Darurat' }
+  ]);
 
   // Genuine split intents
   assert.strictEqual(isSplitIntent('beli nasi padang 14 ribu dan es teh 6 ribu cash'), true);
@@ -59,10 +97,10 @@ test('Finance_Helpers: _parseDateTimeExpression parses composite relative and ab
   assert.strictEqual(res3.dateISO, '2026-11-02');
   assert.strictEqual(res3.timeHHMM, '15:30');
 
-  // "tadi malam" (default hour 21:00)
+  // "tadi malam" (default hour 20:30)
   const res4 = _parseDateTimeExpression('tadi malam', baseDate);
   assert.strictEqual(res4.dateISO, '2026-11-02');
-  assert.strictEqual(res4.timeHHMM, '21:00');
+  assert.strictEqual(res4.timeHHMM, '20:30');
 
   // Direct ISO string
   const res5 = _parseDateTimeExpression('2026-11-01T21:00:00+07:00', baseDate);

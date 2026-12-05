@@ -191,13 +191,13 @@ function resolveAudioExt(explicitExt, explicitMime) {
   return 'ogg';
 }
 
-async function callGeminiNativeAudio(apiKey, tmpFilePath, retries = 3, explicitMime = null) {
+async function callGeminiNativeAudio(apiKey, tmpFilePath, retries = 2, explicitMime = null, modelName = 'gemini-3.5-flash-lite') {
   // Read audio file and encode to base64 at Node level
   const audioBuffer = fs.readFileSync(tmpFilePath);
   const base64Audio = audioBuffer.toString('base64');
   const mimeType = resolveAudioMimeType(tmpFilePath, explicitMime);
 
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
   const payload = {
     contents: [{
       parts: [
@@ -212,7 +212,10 @@ async function callGeminiNativeAudio(apiKey, tmpFilePath, retries = 3, explicitM
         }
       ]
     }],
-    generationConfig: { temperature: 0.1 } // Low temp for transcription accuracy
+    generationConfig: {
+      temperature: 0.1, // Low temp for transcription accuracy
+      ...(modelName.includes('lite') ? {} : { thinkingConfig: { thinkingBudget: 0 } })
+    }
   };
 
   for (let attempt = 1; attempt <= retries; attempt++) {
@@ -308,9 +311,9 @@ async function callGroqWhisperBuffer(groqClient, audioBuffer, ext, mimeType, sig
   return transcription.text.trim();
 }
 
-async function callGeminiNativeAudioBuffer(apiKey, base64Audio, mimeType, signal) {
+async function callGeminiNativeAudioBuffer(apiKey, base64Audio, mimeType, signal, modelName = 'gemini-3.5-flash-lite') {
   throwIfAborted(signal);
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
   const payload = {
     contents: [{
       parts: [
@@ -325,7 +328,10 @@ async function callGeminiNativeAudioBuffer(apiKey, base64Audio, mimeType, signal
         }
       ]
     }],
-    generationConfig: { temperature: 0.1 }
+    generationConfig: {
+      temperature: 0.1,
+      ...(modelName.includes('lite') ? {} : { thinkingConfig: { thinkingBudget: 0 } })
+    }
   };
 
   const response = await axios.post(url, payload, {
@@ -452,15 +458,19 @@ async function transcribeTelegramVoice(fileId) {
   }
 
   try {
-    // Build tier list dynamically: Groq Whisper -> Gemini 2.5 Audio -> 1x HF Whisper
+    // Build tier list dynamically: Groq Whisper -> Gemini 3.5 Flash Lite Audio -> Gemini 3.6 Flash Audio -> 1x HF Whisper
     const tiers = [
       ...GROQ_CLIENTS.map((client, i) => ({
         name: `Groq Whisper Key ${i + 1}`,
         fn: () => callGroqWhisper(client, tmpFilePath)
       })),
       ...GEMINI_NATIVE_KEYS.map((key, i) => ({
-        name: `Gemini 2.5 Flash Native Audio Key ${i + 1}`,
-        fn: () => callGeminiNativeAudio(key, tmpFilePath)
+        name: `Gemini 3.5 Flash Lite Audio Key ${i + 1}`,
+        fn: () => callGeminiNativeAudio(key, tmpFilePath, 2, null, 'gemini-3.5-flash-lite')
+      })),
+      ...GEMINI_NATIVE_KEYS.slice(0, 2).map((key, i) => ({
+        name: `Gemini 3.6 Flash Audio Key ${i + 1}`,
+        fn: () => callGeminiNativeAudio(key, tmpFilePath, 2, null, 'gemini-3.6-flash')
       })),
       ...(env.HF_INFERENCE_TOKEN ? [{
         name: 'HuggingFace Whisper Large v3 Turbo',
@@ -485,7 +495,7 @@ async function transcribeTelegramVoice(fileId) {
     }
 
     // FALLBACK FINAL — All tiers exhausted
-    throw new Error('⚠️ VOICE DOWN TOTAL: Semua 8 Tier Telinga N.E.X.A gagal (Worker + 4x Groq Whisper + 2x Gemini 2.5 Audio + HF Whisper Turbo).');
+    throw new Error('⚠️ VOICE DOWN TOTAL: Semua Tier Telinga N.E.X.A gagal (Worker + 4x Groq Whisper + 4x Gemini 3.5 Flash Lite + 2x Gemini 3.6 Flash + HF Whisper Turbo).');
 
   } finally {
     // Always clean up temp file — even if all tiers fail
@@ -576,8 +586,12 @@ async function runInMemorySttTiers(audioBuffer, { ext, mimeType, tag, signal, de
         fn: () => callGroqWhisperBuffer(client, audioBuffer, ext, mimeType, controller.signal)
       })),
       ...GEMINI_NATIVE_KEYS.map((key, i) => ({
-        name: `Gemini 2.5 Flash Native Audio Key ${i + 1}`,
-        fn: () => callGeminiNativeAudioBuffer(key, getBase64(), mimeType, controller.signal)
+        name: `Gemini 3.5 Flash Lite Audio Key ${i + 1}`,
+        fn: () => callGeminiNativeAudioBuffer(key, getBase64(), mimeType, controller.signal, 'gemini-3.5-flash-lite')
+      })),
+      ...GEMINI_NATIVE_KEYS.slice(0, 2).map((key, i) => ({
+        name: `Gemini 3.6 Flash Audio Key ${i + 1}`,
+        fn: () => callGeminiNativeAudioBuffer(key, getBase64(), mimeType, controller.signal, 'gemini-3.6-flash')
       })),
       ...(env.HF_INFERENCE_TOKEN ? [{
         name: 'HuggingFace Whisper Large v3 Turbo',

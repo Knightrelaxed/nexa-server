@@ -37,42 +37,61 @@ export default async function handler(req, res) {
     const geminiPrompt = prompt || 'Deskripsikan gambar ini secara detail dalam Bahasa Indonesia.';
     const sysPrompt = system_prompt || '';
 
-    // Use proper systemInstruction + contents separation for better accuracy
-    const payload = {
-      ...(sysPrompt ? { systemInstruction: { parts: [{ text: sysPrompt }] } } : {}),
-      contents: [{
-        parts: [
-          { text: geminiPrompt },
-          { inlineData: { mimeType: contentType, data: base64Image } },
-        ],
-      }],
-      generationConfig: { temperature: 0.2, maxOutputTokens: 4096 },
-    };
+    const models = [
+      { id: 'gemini-3.6-flash', generationConfig: { temperature: 0.2, maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 0 } } },
+      { id: 'gemini-3.5-flash-lite', generationConfig: { temperature: 0.2, maxOutputTokens: 4096 } },
+    ];
 
-    const geminiResp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': gemini_key,
-        },
-        body: JSON.stringify(payload),
+    let lastErr = 'Unknown error';
+    for (const model of models) {
+      const payload = {
+        ...(sysPrompt ? { systemInstruction: { parts: [{ text: sysPrompt }] } } : {}),
+        contents: [{
+          parts: [
+            { text: geminiPrompt },
+            { inlineData: { mimeType: contentType, data: base64Image } },
+          ],
+        }],
+        generationConfig: model.generationConfig,
+      };
+
+      try {
+        const geminiResp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': gemini_key,
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(7500),
+          }
+        );
+
+        if (!geminiResp.ok) {
+          const err = await geminiResp.text();
+          lastErr = `${model.id} HTTP ${geminiResp.status}: ${err.substring(0, 180)}`;
+          continue;
+        }
+
+        const geminiData = await geminiResp.json();
+        const description = (geminiData.candidates?.[0]?.content?.parts || [])
+          .map(p => p.text || '')
+          .join('')
+          .trim();
+        if (!description) {
+          lastErr = `${model.id} returned empty description`;
+          continue;
+        }
+
+        return res.status(200).json({ ok: true, description });
+      } catch (fetchErr) {
+        lastErr = `${model.id} error: ${fetchErr.message}`;
       }
-    );
-
-    if (!geminiResp.ok) {
-      const err = await geminiResp.text();
-      return res.status(502).json({ ok: false, error: `Gemini failed: ${err.substring(0, 200)}` });
     }
 
-    const geminiData = await geminiResp.json();
-    const description = geminiData.candidates?.[0]?.content?.parts?.[0]?.text || '';
-    if (!description.trim()) {
-      return res.status(502).json({ ok: false, error: 'Empty description' });
-    }
-
-    return res.status(200).json({ ok: true, description: description.trim() });
+    return res.status(502).json({ ok: false, error: `Gemini failed: ${lastErr}` });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }

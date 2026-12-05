@@ -1205,8 +1205,9 @@ function createMobileChatHandler(deps = {}) {
       }
 
       if (!splitReply && routingData?.extracted_data && (
-        routingData.extracted_data.is_split === true ||
-        (typeof splitEngine.isSplitIntent === 'function' && splitEngine.isSplitIntent(content))
+        typeof splitEngine.shouldAttemptTextSplit === 'function'
+          ? splitEngine.shouldAttemptTextSplit(content, routingData.extracted_data)
+          : (routingData.extracted_data.is_split === true || (typeof splitEngine.isSplitIntent === 'function' && splitEngine.isSplitIntent(content)))
       )) {
         const ed = routingData.extracted_data;
         const isAiSplit = ed.is_split === true && Array.isArray(ed.items) && ed.items.length >= 2;

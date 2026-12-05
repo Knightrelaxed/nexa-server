@@ -529,10 +529,12 @@ async function handleTelegramWebhook(req, res) {
       }
 
       // [SPLIT] TITIK 4: Universal text split
-      if (routingData.intent === 'FINANCE' && !domainReply && routingData.extracted_data && (
-        routingData.extracted_data.is_split === true ||
-        require('../../domain/Split_Engine').isSplitIntent(textInput)
-      )) {
+      if (
+        routingData.intent === 'FINANCE' &&
+        !domainReply &&
+        routingData.extracted_data &&
+        require('../../domain/Split_Engine').shouldAttemptTextSplit(textInput, routingData.extracted_data)
+      ) {
         const splitEngine = require('../../domain/Split_Engine');
         const ed = routingData.extracted_data;
         const isAiSplit = ed.is_split === true && Array.isArray(ed.items) && ed.items.length >= 2;

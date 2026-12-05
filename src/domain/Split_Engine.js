@@ -64,14 +64,24 @@ function isSplitIntent(text) {
   // Hard-pass: keyword eksplisit split / pemecahan transaksi
   if (/\b(?:split|pecah|rincian|rinciannya|detail\s*item|item-item|dibagi)\b/i.test(s)) return true;
 
+  // Tolak transaksi transfer / top-up antar-akun (meskipun disertai biaya admin)
+  if (
+    /\b(?:tf|transfer|kirim(?:\s+tf)?(?:\s+uang)?|pindah\s+(?:saldo|dana)|top\s*-?\s*up|isi\s+saldo)\b/i.test(s) &&
+    (/\bdari\b[\s\S]*\bke\b/i.test(s) || /\b(?:dana|ovo|gopay|shopee\s*pay|shopify|spay|linkaja|jago|mandiri|bca|bri|bni|bsi|seabank|blu)\b/i.test(s))
+  ) {
+    return false;
+  }
+
   // Masking time expressions: "jam 9", "jam 21.00", "pukul 10:30", "jam 9 malam"
   // Masking date expressions: "tgl 1", "tanggal 14", "tgl 1 nov", "14/05", "14-05"
   // Masking quantity expressions: "2 porsi", "2 pcs", "2 bungkus", "2 buah", "2 botol", "2 gelas", "2 cup", "2 mangkok", "2 biji"
+  // Masking admin/fee clauses: "admin 2500", "biaya admin Rp2.500", "dengan admin hai 2500", "fee 1000"
   const sanitized = s
     .replace(/\b(?:jam|pukul)\s*\d{1,2}(?:[.:]\d{2})?(?:\s*(?:pagi|siang|sore|malam))?\b/gi, ' ')
     .replace(/\b(?:tanggal|tgl)\s*\d{1,2}(?:\s*(?:jan|feb|mar|apr|mei|jun|jul|agu|sep|okt|nov|des)[a-z]*)?\b/gi, ' ')
     .replace(/\b\d{1,2}\/\d{1,2}(?:\/\d{2,4})?\b/g, ' ')
-    .replace(/\b\d+\s*(?:pcs|porsi|bungkus|buah|botol|gelas|cup|mangkok|biji|lembar|kotak|dus|pack|butir)\b/gi, ' ');
+    .replace(/\b\d+\s*(?:pcs|porsi|bungkus|buah|botol|gelas|cup|mangkok|biji|lembar|kotak|dus|pack|butir)\b/gi, ' ')
+    .replace(/\b(?:biaya\s+admin(?:istrasi)?|admin(?:istrasi|nya)?|fee)\b(?:\s+[a-z]{1,10})?\s*(?:rp\.?\s*)?\d+(?:[.,]\d+)*(?:\s*(?:ribu|rb|k|jt|juta))?\b/gi, ' ');
 
   // Extract all genuine currency amounts from sanitized text:
   // 1) Explicit suffix: "10rb", "10 ribu", "10k", "1jt", "1 juta"
@@ -97,6 +107,27 @@ function isSplitIntent(text) {
   if (nominalMatches.length >= 2 && (/[,&+]|\bdan\b|\bsama\b|\bserta\b/.test(sanitized))) return true;
 
   return false;
+}
+
+/**
+ * Evaluasi konteks router + teks sebelum mencoba universal text split.
+ * Mencegah intersepsi palsu pada transaksi TRANSFER, INCOME, biaya admin, atau aksi baca/edit/hapus.
+ */
+function shouldAttemptTextSplit(text, extractedData) {
+  if (!extractedData) return false;
+  if (extractedData.is_split === true) return true;
+
+  const txType = extractedData.type ? String(extractedData.type).toUpperCase() : '';
+  if (txType && txType !== 'EXPENSE') return false;
+
+  if (Number(extractedData.admin_fee) > 0 || extractedData.from_account || extractedData.to_account) {
+    return false;
+  }
+
+  const action = extractedData.action ? String(extractedData.action).toUpperCase() : '';
+  if (action && !['RECORD', 'RECORD_MULTIPLE'].includes(action)) return false;
+
+  return isSplitIntent(text);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -136,7 +167,19 @@ function _extractJsonArray(rawText) {
   s = s.replace(/```(?:json)?\s*([\s\S]*?)\s*```/gi, '$1');
 
   const startIdx = s.indexOf('[');
-  if (startIdx === -1) return null;
+  if (startIdx === -1) {
+    const objStart = s.indexOf('{');
+    const objEnd = s.lastIndexOf('}');
+    if (objStart !== -1 && objEnd > objStart) {
+      try {
+        const singleObj = JSON.parse(s.substring(objStart, objEnd + 1));
+        if (singleObj && typeof singleObj === 'object' && !Array.isArray(singleObj)) {
+          return [singleObj];
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
 
   let depth = 0;
   let inString = false;
@@ -697,6 +740,7 @@ Sunscreen|Skincare & Kosmetik`;
 
 module.exports = {
   isSplitIntent,
+  shouldAttemptTextSplit,
   parseSplitFromText,
   parseSplitFromImage,
   executeSplit,

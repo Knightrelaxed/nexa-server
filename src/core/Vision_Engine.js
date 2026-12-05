@@ -176,6 +176,11 @@ async function callGeminiVision(apiKey, modelName, imageData, caption, retries =
 
   const finalSystemPrompt = systemPromptOverride || (VISION_SYSTEM_PROMPT + captionContext);
 
+  const generationConfig = {
+    temperature: systemPromptOverride ? 0.1 : 0.4, // Lower temperature for JSON extraction
+    ...(modelName.includes('lite') ? {} : { thinkingConfig: { thinkingBudget: 0 } })
+  };
+
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
   const payload = {
     systemInstruction: { parts: [{ text: finalSystemPrompt }] },
@@ -185,7 +190,7 @@ async function callGeminiVision(apiKey, modelName, imageData, caption, retries =
         { inlineData: { mimeType: imageData.mimeType, data: imageData.data } }
       ]
     }],
-    generationConfig: { temperature: systemPromptOverride ? 0.1 : 0.4 } // Lower temperature for JSON extraction
+    generationConfig
   };
 
   for (let attempt = 1; attempt <= retries; attempt++) {
@@ -375,7 +380,7 @@ async function callWorkerVision(fileId, caption = '', systemPromptOverride = '')
   }
   const filePath = fileData.result.file_path;
 
-  if (GEMINI_25_KEYS.length === 0) throw new Error('No Gemini 2.5 API keys configured');
+  if (GEMINI_25_KEYS.length === 0) throw new Error('No Gemini API keys configured');
   const geminiKey = GEMINI_25_KEYS[Math.floor(Math.random() * GEMINI_25_KEYS.length)];
 
   const captionContext = caption
@@ -428,19 +433,24 @@ async function processTelegramImage(fileId, caption = '', systemPromptOverride =
 
   // Build tier list dynamically from available keys
   const tiers = [
-    // Tier 1-4: Gemini 3.6 Flash (Premium Quality, 4 Keys)
+    // Tier 1-4: Gemini 3.6 Flash (High OCR Accuracy, thinkingBudget: 0, 4 Keys)
     ...GEMINI_25_KEYS.map((key, i) => ({
       name: `Tier${i + 1} (Gemini 3.6 Flash Key ${i + 1})`,
-      fn: () => callGeminiVision(key, 'gemini-3.6-flash', imageData, caption, 3, systemPromptOverride)
+      fn: () => callGeminiVision(key, 'gemini-3.6-flash', imageData, caption, 2, systemPromptOverride)
     })),
-    // Tier 5-8: Groq Vision (Balanced, 4 Keys)
+    // Tier 5-8: Gemini 3.5 Flash Lite (Sub-second Ultra-Stable Free Tier, 4 Keys)
+    ...GEMINI_25_KEYS.map((key, i) => ({
+      name: `Tier${GEMINI_25_KEYS.length + i + 1} (Gemini 3.5 Flash Lite Key ${i + 1})`,
+      fn: () => callGeminiVision(key, 'gemini-3.5-flash-lite', imageData, caption, 2, systemPromptOverride)
+    })),
+    // Tier 9-12: Groq Vision (Balanced, 4 Keys)
     ...GROQ_KEYS.map((key, i) => ({
-      name: `Tier${GEMINI_25_KEYS.length + i + 1} (Groq Vision Key ${i + 1})`,
-      fn: () => callGroqVision(key, imageData, caption, 3, systemPromptOverride)
+      name: `Tier${GEMINI_25_KEYS.length * 2 + i + 1} (Groq Vision Key ${i + 1})`,
+      fn: () => callGroqVision(key, imageData, caption, 2, systemPromptOverride)
     })),
-    // Tier 9: Hugging Face Qwen2-VL (Safety Net — No daily quota)
+    // Tier 13: Hugging Face Qwen2-VL (Safety Net — No daily quota)
     {
-      name: `Tier${GEMINI_25_KEYS.length + GROQ_KEYS.length + 1} (HuggingFace Qwen2-VL)`,
+      name: `Tier${GEMINI_25_KEYS.length * 2 + GROQ_KEYS.length + 1} (HuggingFace Qwen2-VL)`,
       fn: () => callHuggingFaceVision(imageData, caption, systemPromptOverride)
     }
   ];
@@ -461,7 +471,7 @@ async function processTelegramImage(fileId, caption = '', systemPromptOverride =
   }
 
   // FALLBACK FINAL — All tiers exhausted, alert user via Telegram
-  throw new Error('⚠️ VISION DOWN TOTAL: Semua 12 Tier Vision Engine gagal (Worker + 4x Gemini 2.5 + 4x Groq + 2x Gemini 2.0 + HuggingFace).');
+  throw new Error('⚠️ VISION DOWN TOTAL: Semua Tier Vision Engine gagal (Worker + 4x Gemini 3.6 Flash + 4x Gemini 3.5 Flash Lite + 4x Groq + HuggingFace).');
 }
 
 module.exports = { processTelegramImage };

@@ -369,24 +369,29 @@ async function handlePendingFinanceConfirmation(message, textInput, chatId, { re
           }
         } catch (_) {}
 
-        const totalNomForSplit = targetPendingTx?.nominal || null;
-        const storeForSplit = targetPendingTx?.destination || '';
-        console.log(`[SPLIT] Teks split terdeteksi saat pending. Total: ${totalNomForSplit}. Parsing...`);
+        const pendingType = targetPendingTx?.type ? String(targetPendingTx.type).toUpperCase() : 'EXPENSE';
+        if (pendingType !== 'EXPENSE') {
+          console.log(`[SPLIT] Pending tx bertipe ${pendingType}, melewati split teks.`);
+        } else {
+          const totalNomForSplit = targetPendingTx?.nominal || null;
+          const storeForSplit = targetPendingTx?.destination || '';
+          console.log(`[SPLIT] Teks split terdeteksi saat pending. Total: ${totalNomForSplit}. Parsing...`);
 
-        const splitItems = await splitEngine.parseSplitFromText(rawInputForSplit, totalNomForSplit, storeForSplit);
-        if (splitItems && splitItems.length >= 2) {
-          const dDate = targetPendingTx?.time ? new Date(targetPendingTx.time) : new Date();
-          const baseTx = {
-            type: targetPendingTx?.type || 'EXPENSE',
-            account: targetPendingTx?.account || null,
-            dateISO: targetPendingTx?.dateISO || dDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' }),
-            timeHHMM: targetPendingTx?.timeHHMM || (targetPendingTx?.time ? dDate.toLocaleTimeString('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' }) : null),
-            paymentMethod: targetPendingTx?.paymentMethod || targetPendingTx?.payment_method || null,
-          };
-          await financeEngine.confirmPendingTransactions(false, null, null, null, null, targetKey);
-          const splitMsg = await splitEngine.handleSplitWithRemainder(String(chatId), splitItems, totalNomForSplit, baseTx, storeForSplit, null, respondToTelegram);
-          await respondToTelegram(splitMsg);
-          return true;
+          const splitItems = await splitEngine.parseSplitFromText(rawInputForSplit, totalNomForSplit, storeForSplit);
+          if (splitItems && splitItems.length >= 2) {
+            const dDate = targetPendingTx?.time ? new Date(targetPendingTx.time) : new Date();
+            const baseTx = {
+              type: targetPendingTx?.type || 'EXPENSE',
+              account: targetPendingTx?.account || null,
+              dateISO: targetPendingTx?.dateISO || dDate.toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' }),
+              timeHHMM: targetPendingTx?.timeHHMM || (targetPendingTx?.time ? dDate.toLocaleTimeString('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' }) : null),
+              paymentMethod: targetPendingTx?.paymentMethod || targetPendingTx?.payment_method || null,
+            };
+            await financeEngine.confirmPendingTransactions(false, null, null, null, null, targetKey);
+            const splitMsg = await splitEngine.handleSplitWithRemainder(String(chatId), splitItems, totalNomForSplit, baseTx, storeForSplit, null, respondToTelegram);
+            await respondToTelegram(splitMsg);
+            return true;
+          }
         }
       } catch (splitErr) {
         console.error('[SPLIT] Error saat parse teks split:', splitErr.message);

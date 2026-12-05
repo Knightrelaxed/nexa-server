@@ -200,43 +200,58 @@ export default {
         const geminiPrompt = prompt || 'Deskripsikan gambar ini secara detail dalam Bahasa Indonesia.';
         const sysPrompt = system_prompt || '';
 
-        const geminiPayload = {
-          contents: [{
-            parts: [
-              { text: sysPrompt ? `${sysPrompt}\n\n${geminiPrompt}` : geminiPrompt },
-              { inlineData: { mimeType: contentType, data: base64Image } }
-            ]
-          }],
-          generationConfig: { temperature: 0.4, maxOutputTokens: 2048 }
-        };
+        const models = [
+          { id: 'gemini-3.6-flash', generationConfig: { temperature: 0.2, maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 0 } } },
+          { id: 'gemini-3.5-flash-lite', generationConfig: { temperature: 0.2, maxOutputTokens: 4096 } },
+        ];
 
-        console.log('[RELAY] Sending to Gemini Vision...');
-        const geminiResp = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': gemini_key,
-            },
-            body: JSON.stringify(geminiPayload),
+        let lastErr = 'Unknown error';
+        for (const model of models) {
+          const geminiPayload = {
+            ...(sysPrompt ? { systemInstruction: { parts: [{ text: sysPrompt }] } } : {}),
+            contents: [{
+              parts: [
+                { text: geminiPrompt },
+                { inlineData: { mimeType: contentType, data: base64Image } }
+              ]
+            }],
+            generationConfig: model.generationConfig
+          };
+
+          console.log(`[RELAY] Sending to Gemini Vision (${model.id})...`);
+          const geminiResp = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': gemini_key,
+              },
+              body: JSON.stringify(geminiPayload),
+            }
+          );
+
+          if (!geminiResp.ok) {
+            const gemErr = await geminiResp.text();
+            lastErr = `${model.id} HTTP ${geminiResp.status}: ${gemErr.substring(0, 180)}`;
+            continue;
           }
-        );
 
-        if (!geminiResp.ok) {
-          const gemErr = await geminiResp.text();
-          return jsonResponse({ ok: false, error: `Gemini Vision failed: HTTP ${geminiResp.status}: ${gemErr.substring(0, 200)}` }, 502);
+          const geminiData = await geminiResp.json();
+          const description = (geminiData.candidates?.[0]?.content?.parts || [])
+            .map(p => p.text || '')
+            .join('')
+            .trim();
+          if (!description) {
+            lastErr = `${model.id} returned empty description`;
+            continue;
+          }
+
+          console.log('[RELAY] Vision successful. Length:', description.length);
+          return jsonResponse({ ok: true, description });
         }
 
-        const geminiData = await geminiResp.json();
-        const description = geminiData.candidates?.[0]?.content?.parts?.[0]?.text || '';
-
-        if (!description || description.trim().length === 0) {
-          return jsonResponse({ ok: false, error: 'Gemini returned empty description' }, 502);
-        }
-
-        console.log('[RELAY] Vision successful. Length:', description.length);
-        return jsonResponse({ ok: true, description: description.trim() });
+        return jsonResponse({ ok: false, error: `Gemini Vision failed: ${lastErr}` }, 502);
 
       } catch (err) {
         console.error('[RELAY] /vision error:', err.message);
