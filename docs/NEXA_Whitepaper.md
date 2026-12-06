@@ -96,7 +96,7 @@ Dua mekanisme utama *immortality* yang ditanamkan sejak level kode terdalam:
 
 ### 2.1 Infrastruktur Komputasi Utama: Server Core
 
-N.E.X.A beroperasi sebagai *backend* **Node.js 20 + Express.js** yang berjalan di atas **Azure Virtual Machine** (VM `Standard_B2ats_v2`, Ubuntu 24.04 ARM, Jakarta : `indonesiacentral`). Ini adalah infrastruktur *production-grade* 24/7 yang dikelola oleh **PM2** (process manager dengan integrasi systemd) dan **Caddy** (HTTPS reverse proxy dengan SSL otomatis via Let's Encrypt). Domain resmi produksi: `https://nexa-server.indonesiacentral.cloudapp.azure.com`.
+N.E.X.A beroperasi sebagai *backend* **Node.js 22 LTS + Express.js** yang berjalan di atas **Azure Virtual Machine** (VM `Standard_B2ats_v2`, Ubuntu 24.04 x86_64, Jakarta : `indonesiacentral`). Ini adalah infrastruktur *production-grade* 24/7 yang dikelola langsung oleh **native `systemd`** (`nexa-server.service`), didampingi Go sidecar **`nexa-io`** dan **Caddy** (HTTPS reverse proxy dengan SSL otomatis via Let's Encrypt). Domain resmi produksi: `https://nexa-server.indonesiacentral.cloudapp.azure.com`.
 
 **Anatomi `app.js` (Boot Sequence):**
 Urutan inisialisasi saat server menyala bukan arbitrer : setiap baris memiliki alasan teknis yang ketat:
@@ -115,7 +115,7 @@ Urutan inisialisasi saat server menyala bukan arbitrer : setiap baris memiliki a
    Melengkapi fix DNS di atas untuk seluruh HTTP request berbasis Axios (termasuk panggilan ke Groq, Mistral, dan relay Vercel).
 
 3. **Health Endpoint : Smart Vital Signs:**
-   Endpoint `/health` mengekspos metrik *real-time*: `uptime_seconds`, `memory_mb`, `timestamp_jakarta`, dan `node_env`. Endpoint ini dikonfigurasi **sebelum** router webhook agar bisa merespons paling cepat : digunakan untuk pemantauan kesehatan server secara eksternal. Karena N.E.X.A kini berjalan di Azure VPS (bukan platform serverless), tidak ada risiko *sleep mode*; server aktif 24/7 dijamin oleh `pm2 startup` + `systemd`.
+   Endpoint `/health` mengekspos metrik *real-time*: `uptime_seconds`, `memory_mb`, `timestamp_jakarta`, dan `node_env`. Endpoint ini dikonfigurasi **sebelum** router webhook agar bisa merespons paling cepat : digunakan untuk pemantauan kesehatan server secara eksternal. Karena N.E.X.A kini berjalan di Azure VPS (bukan platform serverless), tidak ada risiko *sleep mode*; server aktif 24/7 dijamin oleh **native `systemd`** (`Restart=always`).
 
 4. **Boot Recovery : Transaksi Menggantung:**
    Tepat setelah server mendengarkan port, `financeEngine.recoverPendingTransactions()` dipanggil secara otomatis. Ini memulihkan semua entri `nexa_pending_transactions` yang belum terkonfirmasi akibat *restart* server di waktu kritis.
@@ -229,8 +229,8 @@ Untuk memahami arsitektur *Multi-Cloud Microservices* yang kompleks secara intui
   Pemrosesan sinyal suara (*Voice-to-Text*) dengan kecepatan kilat, memungkinkan pencernaan *Voice Note* tanpa latensi.
 - 💾 **Hippocampus (Pusat Ingatan): Supabase**
   Gudang penyimpanan memori jangka panjang, catatan keuangan, dan profil kepribadian yang menjamin N.E.X.A terbebas dari amnesia meskipun peladen mengalami *restart*.
-- 🫀 **Jantung & Paru-Paru: Azure VPS Jakarta (Node.js + PM2)**
-  Mesin pemompa (*Core Server*) yang berdenyut tanpa henti 24/7 di atas Azure Virtual Machine `Standard_B2ats_v2` region `indonesiacentral` (Jakarta). Dijaga oleh PM2 + systemd sehingga otomatis bangkit kembali setelah reboot. Tanpanya, oksigen (data) berhenti mengalir dan seluruh subsistem N.E.X.A akan berhenti.
+- 🫀 **Jantung & Paru-Paru: Azure VPS Jakarta (Node.js + systemd)**
+  Mesin pemompa (*Core Server*) yang berdenyut tanpa henti 24/7 di atas Azure Virtual Machine `Standard_B2ats_v2` region `indonesiacentral` (Jakarta). Dijaga oleh `nexa-server.service` (`systemd`) sehingga otomatis bangkit kembali setelah reboot maupun kegagalan proses. Tanpanya, oksigen (data) berhenti mengalir dan seluruh subsistem N.E.X.A akan berhenti.
 - 🧬 **DNA & Tulang Punggung: GitHub**
   Pusat kode genetik (*source code*). Setiap baris kode adalah DNA yang mendefinisikan sifat, batasan, dan evolusi kapabilitas N.E.X.A.
 - ⚡ **Sistem Syaraf Tepi: Cloudflare & Vercel (Relay API)**
@@ -243,8 +243,8 @@ Untuk memahami arsitektur *Multi-Cloud Microservices* yang kompleks secara intui
   Ujung syaraf peraba yang memantau kotak masuk secara pasif. Saat ada email mutasi dari bank, ia mengirimkan impuls ke *Finance Engine* tanpa disuruh.
 - 🌦️ **Indera Peraba Lingkungan Eksternal: WeatherAPI & NewsAPI**
   Organ sensorik yang menyerap data suhu, cuaca, dan berita global setiap subuh untuk diracik menjadi *Morning Briefing*.
-- ⚡ **Alat Pacu Jantung (Pacemaker): PM2 Plus + systemd**
-  Penjaga detak jantung permanen N.E.X.A. PM2 mengelola proses Node.js dengan *auto-restart* pada crash, sementara systemd memastikan PM2 sendiri hidup kembali setelah reboot VM. Dashboard pemantauan real-time tersedia di `https://app.pm2.io`. Tidak lagi membutuhkan ping eksternal (cron-job.org / UptimeRobot) karena VPS tidak pernah *sleep*.
+- ⚡ **Alat Pacu Jantung (Pacemaker): N.E.X.A Pulse Monitor + `systemd` + Go Sidecar (`nexa-io`)**
+  Penjaga detak jantung permanen N.E.X.A. `systemd` mengelola proses Node.js dengan *auto-restart* pada crash (`Restart=always`), sementara pemantauan real-time, histori 7 hari, issue tracker, dan streaming log (`/io/logs`) tersedia mandiri di **N.E.X.A Pulse Monitor** (`https://nexa-server.indonesiacentral.cloudapp.azure.com/monitor/`). Tidak lagi bergantung pada agen pihak ketiga (PM2 Plus telah dilepas penuh pada Fase 5E).
 
 **Eksekutor Fisik ("Tangan-Tangan" N.E.X.A):**
 N.E.X.A tidak hanya berpikir, tetapi juga bertindak memanipulasi dunia digital Tuan Faqih melalui berbagai "tangan" (*API Integrations*):
@@ -814,7 +814,7 @@ Gemini Embedding secara cerdas mengenali bahwa **16-Tier Fallback, Uptime Watchd
 | **Waktu Boot Server (Snapshot Load)** | **`0.001 detik (1.1 ms)`** | Membaca file 400 KB ke struktur data RAM |
 | **Latensi Tambahan yang Dirasakan Pengguna**| **`0.00 ms`** | Waktu API embedding tertutup oleh latensi database |
 | **Penggunaan RAM Tambahan di VPS** | **`0 MB`** | Neural embedding 100% diproses di Google Cloud |
-| **Total Konsumsi RAM Server (PM2)** | **`189 MiB` (dari 893 MiB)** | Stabil di zona hijau (~21% kapasitas memori) |
+| **Total Konsumsi RAM Server (`systemd`)** | **`~150–185 MiB` (dari 892 MiB)** | Stabil di zona hijau (batas cgroup `MemoryHigh=320M` / `MemoryMax=420M`) |
 | **Beban CPU Saat Retrieval** | **`0.0% - 0.2%`** | Sangat dingin tanpa lonjakan prosesor |
 | **Event Loop Latency Node.js** | **`0.6 ms`** | Responsivitas ultra-cepat (< 1 ms) |
 
@@ -1066,9 +1066,9 @@ Fungsi `snapshot()` mengekspos telemetri status sirkuit dan waktu jeda kunci sec
 |---|---|---|---|
 | **Text Routing (LIGHT)** | `gemma-4-26b-a4b-it` | 4 Akun Google (Round-Robin) | `gemini-3.5-flash-lite` → `gemini-3.6-flash` → `codestral-latest` (Mistral) |
 | **Text Routing (HEAVY)** | `gemini-3.8-flash` | 4 Akun Google (Round-Robin) | `gemini-3.6-flash` → `gemma-4-26b-a4b-it` → `gemini-3.5-flash` → `codestral-latest` |
-| **Vision (Foto & Nota)** | `gemini-3.6-flash` | 4 Akun Google (Round-Robin) | HuggingFace `Qwen2-VL-7B-Instruct` |
-| **Voice Note (Telegram)** | `gemini-2.5-flash` (Native Audio) | 4 Akun Google (Round-Robin) | HuggingFace `whisper-large-v3-turbo` |
-| **Live Call (Telepon 2 Arah)** | `models/gemini-3.8-live` | 4 Akun Google (Bidi WebSocket) | `models/gemini-3.1-flash-live-preview` |
+| **Vision (Foto & Nota)** | `gemini-3.6-flash` (`thinkingBudget: 0`) | 4 Akun Google (Round-Robin) | `gemini-3.5-flash-lite` → Groq Vision → HF `Qwen2-VL-7B-Instruct` |
+| **Voice Note (Telegram)** | `gemini-3.5-flash-lite` (Native Audio) | 4 Akun Google (Round-Robin) | `gemini-3.6-flash` → Groq Whisper → HF `whisper-large-v3-turbo` |
+| **Live Call (Telepon 2 Arah)** | `models/gemini-4-live` | 4 Akun Google (Bidi WebSocket) | `models/gemini-3.1-flash-live-preview` |
 | **Vector Embedding** | `gemini-embedding-2` | 4 Akun Google (Round-Robin) | `gemini-embedding-001` |
 
 ---
@@ -1795,22 +1795,21 @@ Modul `env.js` mengelola lebih dari 30 *credential* rahasia untuk mengeksekusi i
 - **Unified Master Google OAuth 2.0**: Mengonsolidasikan seluruh 16 izin resmi Google API (Calendar, Tasks, Gmail, Drive Vault, Docs 2nd Brain, Sheets, Meet) di bawah satu klien Master OAuth 2.0 terpadu (`Google_Master_Client.js`), meniadakan sepenuhnya ketergantungan pada Service Account lama.
 - **Node Fisik & Integrasi Eksternal**: Kunci akses untuk Supabase (Memori Permanen), Notion (Task Sync), Serper.dev (Pencarian Web), Nexa Bridge Secret (`NEXA_DEVICE_SECRET=nexa_device_sec_998234_a335g` untuk Eksekutor God Mode Android & N.E.X.A Windows Bridge Desktop Companion), serta CLI Secret (`NEXA_CLI_SECRET=cLiNeXa17` untuk Remote Terminal Console).
 
-### 8.4 Manajemen Proses 24/7 & Ketahanan Sistem (`ecosystem.config.js` + systemd)
+### 8.4 Manajemen Proses 24/7 & Ketahanan Sistem (`systemd` + `nexa-io` + Polkit)
 
-Beroperasi sebagai peladen mandiri (*stateful production server*) di Azure VPS Jakarta, N.E.X.A mengandalkan kombinasi **PM2 Enterprise Process Manager** dan **systemd daemon** untuk menjamin *zero downtime* dan pemulihan otomatis (*self-healing*):
+Beroperasi sebagai peladen mandiri (*stateful production server*) di Azure VPS Jakarta, N.E.X.A sejak Fase 5E sepenuhnya mengandalkan **native `systemd`** (menggantikan PM2 demi menghemat ~47 MiB RAM fisik; `ecosystem.config.js` hanya disimpan sebagai fallback legacy) untuk menjamin *zero downtime* dan pemulihan otomatis (*self-healing*):
 
-1. **Konfigurasi Ekosistem PM2 (`ecosystem.config.js`)**:
-   - `instances: 1` dengan mode `fork`, memberikan isolasi proses Node.js yang stabil pada VPS spesifikasi 2 vCPU dan 1 GB RAM.
-   - `node_args: '--max-old-space-size=512'`: Membatasi V8 heap memory Node.js pada 512 MB agar sisa RAM peladen aman untuk operasi sistem operasi dan daemon pendukung.
-   - `max_memory_restart: '650M'`: Secara otomatis memicu *graceful reload* jika konsumsi RAM melewati ambang batas 650 MB, mencegah kegagalan *Out of Memory* (OOM).
-   - `autorestart: true`: Jika proses Node.js mengalami crash tak terduga, PM2 membangkitkannya seketika dalam hitungan milidetik.
-   - `merge_logs: true` dengan stempel waktu terformat `YYYY-MM-DD HH:mm:ss` pada direktori `./logs/out.log` dan `./logs/err.log`.
-2. **Keterikatan systemd OS Boot (`pm2 startup`)**:
-   - Daemon PM2 dikaitkan langsung ke init system Ubuntu Linux via `systemd -u nexa`. Ketika VM Azure mengalami pemeliharaan fisik atau reboot, PM2 dan N.E.X.A otomatis aktif kembali tanpa intervensi manual.
-3. **Telemetri Cloud Real-Time (PM2 Plus Dashboard)**:
-   - Terkoneksi secara terenkripsi ke konsol pemantauan web `app.pm2.io`, mengekspos grafik beban CPU, grafik konsumsi memori, riwayat restart, dan event loop latency secara langsung.
+1. **Konfigurasi Unit `nexa-server.service` (`/etc/systemd/system/nexa-server.service`)**:
+   - Berjalan di bawah user non-root `nexa` dalam mode proses tunggal Node.js v22 LTS.
+   - `NODE_OPTIONS=--max-old-space-size=320`: Membatasi V8 heap memory Node.js pada 320 MiB agar RAM peladen yang terbatas (`892 MiB`) tetap leluasa.
+   - `MemoryHigh=320M` & `MemoryMax=420M`: Penegakan batas memori cgroup v2 untuk mencegah proses membengkak hingga memicu OOM sistem operasi.
+   - `Restart=always` (`RestartSec=3`, `KillSignal=SIGTERM`, `TimeoutStopSec=15`): Jika proses Node.js mengalami kegagalan, `systemd` membangkitkannya kembali otomatis dalam 3 detik.
+   - Pencatatan log terpusat langsung ke `systemd-journald` (`StandardOutput=journal`), dialirkan real-time oleh sidecar `nexa-log.service`.
+2. **Go Sidecar Socket Activation & Observabilitas Mandiri (N.E.X.A Pulse Monitor)**:
+   - Streaming log (`/io/logs`) dan shell inspeksi (`/io/term`) dilayani *on-demand* oleh `nexa-log.socket` dan `nexa-term.socket` (`nexa-io`), lalu otomatis dimatikan saat idle >90 detik.
+   - Seluruh telemetri CPU, memori, event loop delay, heatmap 168 jam, dan issue tracker dipantau langsung melalui **N.E.X.A Pulse Monitor** di `https://nexa-server.indonesiacentral.cloudapp.azure.com/monitor/`.
 
-### 8.5 Prosedur Operasional & Deployment Mandiri (One-Click CI/CD: `deploy.sh`)
+### 8.5 Prosedur Operasional & Deployment Mandiri (One-Command CI/CD: `deploy.sh`)
 
 Untuk menjaga kemurnian kode produksi dan mempermudah pembaruan tanpa risiko regresi, N.E.X.A memisahkan dua prosedur operasional harian:
 
@@ -1818,34 +1817,33 @@ Untuk menjaga kemurnian kode produksi dan mempermudah pembaruan tanpa risiko reg
 Digunakan ketika Tuan Faqih hanya ingin menyegarkan proses peladen (misalnya setelah membersihkan RAM atau menyegarkan socket jaringan) tanpa menarik kode baru dari repository:
 - **Dari Terminal Laptop / Komputer Lokal**:
   ```bash
-  ssh nexa@48.193.41.76 "pm2 reload nexa-server"
+  ssh nexa-server "systemctl restart nexa-server.service"
   ```
-- **Dari Dalam Sesi SSH VPS**:
+- **Dari Dalam Sesi SSH VPS / Tombol Pulse Monitor**:
   ```bash
-  pm2 reload nexa-server
+  systemctl restart nexa-server.service
   ```
-  *Catatan*: Perintah `pm2 reload` menggunakan mekanisme *cluster zero-downtime* di mana request yang sedang berlangsung diselesaikan terlebih dahulu sebelum proses lama ditukar dengan proses baru.
+  *Catatan*: User `nexa` diizinkan me-restart `nexa-server.service` tanpa password `sudo` berkat aturan least-privilege **Polkit** (`/etc/polkit-1/rules.d/51-nexa-monitor.rules`).
 
 #### B. Skenario Deployment Produksi Penuh (One-Command CI/CD)
-Ketika fitur baru telah di-commit ke GitHub branch `main`, eksekusi deployment diotomatisasi secara end-to-end melalui script terpadu `./deploy.sh` (tersedia shortcut `~/deploy.sh` atau `npm run deploy` di root peladen).
+Ketika fitur baru telah di-commit ke GitHub branch `main`, eksekusi deployment diotomatisasi secara end-to-end melalui script terpadu `./deploy.sh` di root peladen (`/home/nexa/nexa-server/deploy.sh`).
 - **Dari Terminal Laptop / Komputer Lokal**:
   ```bash
-  ssh nexa@48.193.41.76 "~/deploy.sh"
+  ssh nexa-server "cd /home/nexa/nexa-server && bash ./deploy.sh"
   ```
 - **Dari Dalam Sesi SSH VPS**:
   ```bash
-  ~/deploy.sh
-  # atau
-  cd ~/nexa-server && npm run deploy
+  cd ~/nexa-server && bash ./deploy.sh
   ```
 
 #### Rantai Eksekusi Pipeline Otomatis `deploy.sh`:
-Script deployment menjalankan protokol perlindungan 5 tahap secara berurutan dengan flag `set -e` (eksekusi langsung dibatalkan jika salah satu tahap gagal):
+Script deployment menjalankan protokol perlindungan 6 tahap secara berurutan dengan flag `set -euo pipefail` (eksekusi langsung dibatalkan jika salah satu tahap gagal):
 1. **Verifikasi Lingkungan Kerja**: Memastikan eksekusi berada tepat di direktori `/home/nexa/nexa-server`.
-2. **Pembersihan Artefak Build Lokal**: Menjalankan `git checkout data/capabilities_cards.json data/capabilities_manifest.txt` untuk membuang modifikasi timestamp lokal hasil kompilasi pengujian sebelumnya, memastikan proses `git pull` bebas dari konflik git (*merge conflict*).
-3. **Penarikan Kode Terbaru**: Menjalankan `git pull origin main` untuk mengunduh patch dan fitur mutakhir dari GitHub.
-4. **Gerbang Verifikasi Regresi Otomatis (Pretest & Full Test Suite)**: Menjalankan `npm test` yang secara otomatis mengeksekusi kompilator kapabilitas (`scripts/build_capabilities.js`) dan 428 unit test komprehensif. Jika ada satu saja test yang gagal, script seketika berhenti (*abort*), mencegah kode rusak dimuat ke memori produksi.
-5. **Zero-Downtime Reload & Verifikasi Status**: Setelah seluruh 428 pengujian lulus 100%, script mengeksekusi `pm2 reload nexa-server` dan mencetak tabel status proses PM2 terbaru ke terminal.
+2. **Pembersihan Artefak Build Lokal**: Menjalankan `git checkout data/capabilities_cards.json data/capabilities_manifest.txt deploy.sh` agar `git pull` bebas dari konflik.
+3. **Penarikan Kode Terbaru & Sinkronisasi Dependensi**: Menjalankan `git pull --ff-only origin main`, serta `npm ci --omit=dev` otomatis apabila `package-lock.json` berubah.
+4. **Gerbang Verifikasi Regresi Otomatis (Pretest & Full Test Suite)**: Menjalankan `npm test` yang mengeksekusi kompilator kapabilitas (`scripts/build_capabilities.js`) dan seluruh suite unit test (`550+` pengujian). Jika ada satu saja test yang gagal, script seketika berhenti (*abort*).
+5. **Rebuild Go Sidecar Bersyarat (`nexa-io/`)**: Apabila terdapat perubahan pada folder `nexa-io/`, script menjalankan `go test -race ./...`, mengompilasi ulang binari statis `/opt/nexa/bin/nexa-io`, dan me-restart socket worker terkait.
+6. **Restart Bersih via `systemd` & Verifikasi Status**: Setelah pengujian lulus 100%, script mengeksekusi `systemctl restart nexa-server.service` dan mencetak status unit `systemd` terbaru ke terminal.
 
 ## BAB 9: PETA KODE (*CODEBASE MAPPING*) & PANDUAN PENGEMBANGAN
 
@@ -2019,7 +2017,7 @@ Sistem AI asisten konvensional umumnya terbagi menjadi dua kompromi buruk:
 2. **Chatbot Terisolasi**: AI berbasis cloud yang pintar tetapi buta dan lumpuh : tidak tahu di mana pengguna berada, tidak bisa melihat layar, dan tidak bisa mengoperasikan aplikasi HP.
 
 N.E.X.A memecahkan dilema ini dengan arsitektur **Neural-Peripheral Separation**:
-- **Otak (Cloud Core)**: Berada di Azure VPS (PM2, Node.js 20, LLM Multi-Tier Router, Supabase Memory). Bebas dari batasan daya dan baterai.
+- **Otak (Cloud Core)**: Berada di Azure VPS (`systemd`, Node.js 22 LTS, LLM Multi-Tier Router, Supabase Memory). Bebas dari batasan daya dan baterai.
 - **Tubuh (Mobile Bridge Native)**: Aplikasi Android native (Kotlin, Coroutines, Jetpack Compose, AccessibilityService, Foreground Service) yang bertindak sebagai sensor nirkabel (*Sensory Ingestion*) dan aktuator perangkat (*Hardware Actuator*).
 
 ```
@@ -4509,6 +4507,136 @@ flowchart LR
 | **Keamanan Klien & Finansial** | Bearer Token & HMAC statis | **Android Keystore ECDSA P-256 + Tiket Ed25519 + Biometric Finance Step-Up (TTL 30s)** |
 | **Observabilitas & Process Mgr** | PM2 + PM2+ (~47 MiB overhead) | **N.E.X.A Pulse Monitor (`/monitor`, ~709 KB Ring) + Full Systemd Cutover + Polkit** |
 | **Kemandirian Web Portal** | Terbenam dalam folder `nexa-finance-web` | **Repositori mandiri [`Knightrelaxed/nexa-finance`](https://github.com/Knightrelaxed/nexa-finance)** |
+
+---
+
+## BAB 28: INFRASTRUKTUR STANDBY HYBRID: ALTARE CLOUD SANDBOX, DUAL-LAYER ANTI-IDLE KEEP-ALIVE & DINAMIKA REKLAMASI CONTAINER PLATFORM
+
+Bab ini mendokumentasikan riset implementasi, orkestrasi teknis, serta hasil pengujian empiris terhadap topologi *Disaster Recovery* (DR) dan server cadangan (*Warm Standby*) N.E.X.A yang memanfaatkan infrastruktur kontainer Altare Cloud Sandbox di Singapura, termasuk mekanisme pemantauan inter-server dari Azure VPS Jakarta dan dinamika siklus hidup kontainer gratis (*platform reclamation cycle*).
+
+---
+
+### 28.1 Latar Belakang & Rasionalisasi Topologi Standby Multicloud
+
+Keberlangsungan operasional (*High Availability & Immortality*) menuntut adanya redundansi komputasi di luar kluster utama Microsoft Azure VPS Jakarta (`Standard_B2ats_v2`, 48.193.41.76, uptime terverifikasi >97 hari). Kebutuhan ini diwujudkan melalui penyiapan simpul cadangan berbasis **Altare Cloud Sandbox** (`nexa-sandbox`), sebuah lingkungan kontainer PRoot berbasis Ubuntu 24.04 LTS yang berjalan di atas kluster *host node* AMD Ryzen 9 9950X (32 vCPUs, 251 GiB RAM) di Singapura (`sg-sgp11.tryaltare.ai:25319`).
+
+**Karakteristik & Isolasi Desain Standby:**
+1. **Passive Warm-Standby:** Server Altare diposisikan murni sebagai cadangan pasif yang siap menerima pengalihan lalu lintas (*failover*) jika server Azure mengalami pemeliharaan besar atau bencana jaringan.
+2. **Anti-Duplikasi Notifikasi:** Server cadangan sengaja tidak menjalankan cron otonom N.E.X.A (seperti notifikasi Morning Briefing atau Finance Auto-Sync ke Telegram). Keputusan ini krusial untuk mencegah terjadinya *double notifications* kepada Tuan Faqih serta menghindari tabrakan konkurensi data (*race condition*) pada tabel transaksi Supabase.
+3. **Kapasitas Komputasi Cadangan:** Alokasi 4 GiB RAM dan 40 GiB NVMe pada kontainer Altare memberikan ruang kerja yang memadai untuk menjalankan seluruh fungsi eksekutif N.E.X.A, pengujian *staging*, serta kompilasi beban berat tanpa mengganggu kinerja instans Azure produksi.
+
+---
+
+### 28.2 Arsitektur Dual-Layer Anti-Idle Keep-Alive
+
+Platform penyedia kontainer gratis (seperti Heliactyl/Pterodactyl daemon pada Altare) secara umum menerapkan mekanisme *idle detection* yang membekukan atau menghentikan (*auto-stop*) kontainer yang dianggap pasif guna menghemat sumber daya mesin induk bersama. 
+
+Audit sistem membuktikan bahwa deteksi inaktivitas dasar platform terpicu ketika tiga kondisi terpenuhi secara simultan: utilisasi CPU konstan 0%, ketiadaan lalu lintas jaringan keluar-masuk (TX/RX 0 byte), dan ketiadaan sesi interaktif (SSH atau web console).
+
+Untuk mengatasi limitasi tersebut, dirancang arsitektur ketahanan **Dual-Layer Anti-Idle Keep-Alive**:
+
+```mermaid
+flowchart TD
+    subgraph Azure_VPS["Microsoft Azure VPS (Jakarta)"]
+        CronJob["Linux OS Crontab (*/15 * * * *)"]
+        PingScript["/home/nexa/ping-altare.sh"]
+        AzureLog["/home/nexa/altare-ping.log"]
+        JournalSyslog["logger -t nexa-altare-ping"]
+        
+        CronJob --> PingScript
+        PingScript --> AzureLog
+        PingScript --> JournalSyslog
+    end
+
+    subgraph Altare_Sandbox["Altare Cloud Sandbox (Singapura)"]
+        SSHInbound["SSH Port 25319 (root@sg-sgp11)"]
+        BashrcGuard["/root/.bashrc (pm2 resurrect guard)"]
+        KeepaliveLog["/root/nexa-keepalive/keepalive.log"]
+        
+        subgraph PM2_Worker["nexa-keepalive v2.0 (Node.js PID 288)"]
+            RAMAnchor["Physical Memory Anchor (800MB Buffer)"]
+            CPUPulse["CPU Pulse (SHA-256 burst / 3 min)"]
+            NetPing["Outbound Ping (Cloudflare trace / 5 min)"]
+            Heartbeat["PM2.io Live Stream (Interval 60s)"]
+        end
+        
+        SSHInbound --> BashrcGuard
+        SSHInbound --> KeepaliveLog
+        BashrcGuard -.->|Resurrect jika mati| PM2_Worker
+    end
+
+    PingScript -->|Sapaan SSH + Inbound Trace| SSHInbound
+```
+
+#### Lapisan 1: Internal Synthetic Workload (`nexa-keepalive` v2.0 di Altare)
+Dikelola di bawah pengawasan PM2 (dengan link langsung ke dashboard cloud PM2.io):
+* **Physical Memory Lock (800 MiB Buffer):** Menggunakan `Buffer.alloc(800 * 1024 * 1024, 1)` untuk mengunci memori fisik sistem operasi langsung ke address space di luar heap V8. Dilengkapi fungsi `touchMemory()` yang melintasi pointer memori setiap interval 4096 byte (ukuran 1 page Linux) setiap 10 menit guna mencegah algoritma *page-out* kernel memindahkan alokasi ke swap disk. RSS memori stabil di angka **~865 MiB**.
+* **CPU Pulse (SHA-256 Burst):** Setiap 3 menit, fungsi `cpuPulse()` menjalankan kalkulasi hash SHA-256 kontinu selama 200 milidetik (~128.000 iterasi hash). Hal ini menghasilkan lonjakan kurva CPU mikro terkontrol yang meniadakan metrik *flatline 0% CPU*.
+* **Outbound Network Pulse:** Setiap 5 menit, fungsi `outboundPing()` menembakkan permintaan HTTPS ke `https://cloudflare.com/cdn-cgi/trace` untuk menjaga aktivitas soket jaringan keluar dan menghasilkan telemetri paket TX/RX pada interface network kontainer.
+* **WebSocket Cloud Telemetry:** Setiap 60 detik, heartbeat proses mengalirkan log dan metrik status hidup ke server analitik PM2.io (`nexa-altare-sandbox`).
+
+#### Lapisan 2: External Inter-Server SSH Heartbeat (Azure VPS ke Altare)
+Sebagai jaring pengaman independen dari luar kontainer:
+* **Eksekutor:** Script `/home/nexa/ping-altare.sh` di Azure VPS dieksekusi secara periodik oleh Linux `crontab` pengguna `nexa` dengan jadwal:
+  ```text
+  */15 * * * * /home/nexa/ping-altare.sh
+  ```
+* **Kriptografi Kunci:** Menggunakan pasangan kunci privat Ed25519 (`/home/nexa/.ssh/altare_id_ed25519`) dengan otorisasi tanpa sandi pada `/root/.ssh/authorized_keys` di Altare.
+* **Pencatatan Audit Ganda:**
+  - Di Azure VPS: Tercatat di file khusus `/home/nexa/altare-ping.log` dan tersinkronisasi ke sistem journal Linux (`journalctl -t nexa-altare-ping`).
+  - Di Altare: Sapaan masuk secara instan memicu penulisan entri bertanda `[INBOUND]` pada berkas `/root/nexa-keepalive/keepalive.log`.
+* **Auto-Resurrect Guard:** Pada berkas `/root/.bashrc` Altare ditanamkan guard instruksi: setiap kali koneksi SSH masuk, script memeriksa apakah proses PM2 sedang aktif. Jika tidak ditemukan, script otomatis memanggil `pm2 resurrect` di latar belakang.
+
+---
+
+### 28.3 Uji Coba Lapangan & Analisis Empiris Rentang Hidup/Mati (Session Lifecycle Dynamics)
+
+Pengujian lapangan intensif dilakukan pada tanggal 23 November 2026 untuk mengukur daya tahan kontainer Altare di bawah intervensi *Dual-Layer Anti-Idle*:
+
+#### 1. Fase Aktif Stabil (Active Window: ~2 Jam 17 Menit)
+Dari pukul 20:28 WIB hingga 22:45 WIB, kombinasi beban internal dan sapaan berkala Azure VPS berhasil mempertahankan server Altare tetap online penuh. Telemetri mencatat keberhasilan interaksi inter-server berturut-turut tanpa jeda:
+
+| Waktu Eksekusi (WIB) | Timestamp Log (UTC) | Status Sapaan Azure | Konfirmasi Inbound Altare |
+| :--- | :--- | :--- | :--- |
+| **20:39:26** | `13:39:26 UTC` | SUCCESS (Pinged Altare) | Terkonfirmasi `[INBOUND]` |
+| **20:45:01** | `13:45:01 UTC` | SUCCESS (Pinged Altare) | Terkonfirmasi `[INBOUND]` |
+| **21:00:01** | `14:00:01 UTC` | SUCCESS (Pinged Altare) | Terkonfirmasi `[INBOUND]` |
+| **21:15:01** | `14:15:01 UTC` | SUCCESS (Pinged Altare) | Terkonfirmasi `[INBOUND]` |
+| **21:30:01** | `14:30:01 UTC` | SUCCESS (Pinged Altare) | Terkonfirmasi `[INBOUND]` |
+| **21:45:01** | `14:45:01 UTC` | SUCCESS (Pinged Altare) | Terkonfirmasi `[INBOUND]` |
+| **22:00:01** | `15:00:01 UTC` | SUCCESS (Pinged Altare) | Terkonfirmasi `[INBOUND]` |
+| **22:15:01** | `15:15:01 UTC` | SUCCESS (Pinged Altare) | Terkonfirmasi `[INBOUND]` |
+| **22:30:01** | `15:30:01 UTC` | SUCCESS (Pinged Altare) | Terkonfirmasi `[INBOUND]` |
+
+Uptime proses `nexa-keepalive` di Altare mencapai 118 menit stabil dengan okupansi RAM 868.3 MiB dan latensi jaringan normal.
+
+#### 2. Fenomena Hard Session Limit & Platform Reclamation
+Pada pukul **22:45:01 WIB** (`15:45:01 UTC`), sapaan ke-10 Azure VPS mengalami kegagalan:
+```text
+[2026-11-23 15:45:01 UTC] FAILED (code 255): ssh: connect to host sg-sgp11.tryaltare.ai port 25319: Connection timed out
+```
+Inspeksi lanjutan dari jaringan luar menunjukkan bahwa port forwarding SSH 25319 dan port HTTPS publik 443 menolak koneksi (*Connection refused / timed out*).
+
+#### 3. Analisis Mekanisme Kebijakan Platform
+Hasil uji coba ini memberikan wawasan arsitektural krusial mengenai perilaku infrastruktur gratisan tier Sandbox pada Altare:
+* **Pemisahan Soft Idle vs Hard Session Boundary:** Manipulasi beban komputasi (RAM anchor, CPU pulse, net ping, sapaan SSH) berhasil 100% melumpuhkan sistem *Soft-Idle Detector* (yang biasanya membunuh server kosong dalam 30 menit).
+* **Hard Session Reaper:** Terlepas dari adanya aktivitas proses dan lalu lintas SSH aktif, daemon platform tingkat induk (*host node cgroup manager*) menerapkan batas waktu sesi maksimal (*hard session quota*) berkisar antara **2 jam hingga 2 jam 20 menit** untuk setiap kontainer gratis. Setelah kuota waktu tersebut tercapai, kontainer secara paksa dimatikan (*hibernated/stopped*) demi menjamin keadilan pembagian CPU/RAM fisik host bersama pengguna lain.
+* **Perilaku Port Tertutup:** Saat status kontainer beralih menjadi *Stopped*, port forwarding SSH dinonaktifkan di tingkat host, menyebabkan sapaan luar dari Azure tidak dapat menembus sistem untuk melakukan *wake-on-LAN*.
+
+---
+
+### 28.4 Prosedur Pemulihan (Cold-to-Warm Recovery) & Prinsip Ketahanan
+
+Meskipun kontainer mengalami pematian sesi oleh platform, seluruh data, dependensi paket Node.js, repositori, dan konfigurasi sistem operasi tetap tersimpan aman (*Persistent Storage* terverifikasi).
+
+**Prosedur Pemulihan & Reaktivasi:**
+1. **Trigger Penyalaan Daya:** Pengguna cukup menekan tombol **Start** pada dashboard web `https://console.altare.gg`.
+2. **Auto-Resurrect Otomatis:** Saat kontainer aktif kembali, sapaan berkala SSH dari Azure VPS (atau sesi login interaktif manapun) secara otomatis memicu eksekusi `/root/.bashrc`.
+3. **Restorasi State Kerja:** Instruksi `pm2 resurrect` secara otonom memulihkan proses `nexa-keepalive` dan seluruh variabel lingkungan tanpa perlu penanganan manual berulang.
+
+**Kesimpulan Evaluasi Arsitektural:**
+* **Klasifikasi Altare Sandbox:** Ditetapkan secara resmi sebagai **Tier-2 On-Demand Warm Standby & Staging Lab**. Lingkungan ini sangat andal untuk cadangan darurat, eksperimen fitur baru, atau penampung failover manual saat server utama menjalani pemeliharaan. *(Catatan operasional 6 Desember 2026: jadwal cron `ping-altare.sh` per 15 menit di Azure VPS telah dinonaktifkan agar tidak memicu log timeout berulang selama Altare tidak dinyalakan manual, sementara file skrip `/home/nexa/ping-altare.sh` tetap disimpan).*
+* **Kedaulatan Produksi 24/7:** Server utama **Microsoft Azure VPS Jakarta** tetap menjadi pilar tunggal tanpa tanding untuk hosting produksi 24/7 N.E.X.A, dengan integritas uptime absolut tanpa batasan sesi buatan.
 
 ---
 

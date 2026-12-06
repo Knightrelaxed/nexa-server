@@ -1,10 +1,10 @@
-# 🏛️ N.E.X.A Cloud Core 3.0 — Azure VPS Production Architecture & Deployment Documentation
+# 🏛️ N.E.X.A Cloud Core v4.0.0 — Azure VPS Production Architecture & Deployment Documentation
 
 > **Dokumentasi Resmi Implementasi Infrastruktur Cloud VPS**  
-> **Status:** Production / Active 24/7 🟢  
+> **Status:** Production / Active 24/7 (`systemd` + `nexa-io` + Pulse Monitor) 🟢  
 > **Lokasi Data Center:** 🇮🇩 Jakarta, Indonesia (`indonesiacentral`)  
-> **Domain HTTPS:** `https://nexa-server.indonesiacentral.cloudapp.azure.com`  
-> **Waktu Implementasi:** Minggu, 16 Agustus 2026
+> **Domain HTTPS:** `https://nexa-server.indonesiacentral.cloudapp.azure.com` (Pulse Monitor: `/monitor/`)  
+> **Awal Implementasi:** Minggu, 16 Agustus 2026 | **Cutover `systemd` & v4.0.0:** 22 November – 6 Desember 2026
 
 ---
 
@@ -14,8 +14,8 @@
 3. [Spesifikasi Server & Infrastruktur VM](#3-spesifikasi-server--infrastruktur-vm)
 4. [Konfigurasi Jaringan & Firewall (NSG)](#4-konfigurasi-jaringan--firewall-nsg)
 5. [Instalasi Runtime, Git, & Injeksi Konfigurasi](#5-instalasi-runtime-git--injeksi-konfigurasi)
-6. [Manajemen Proses & Autostart 24/7 (PM2 + systemd)](#6-manajemen-proses--autostart-247-pm2--systemd)
-7. [Pemantauan Real-Time Web GUI (PM2 Plus)](#7-pemantauan-real-time-web-gui-pm2-plus)
+6. [Manajemen Proses & Autostart 24/7 (`systemd` + Go Sidecar + Polkit)](#6-manajemen-proses--autostart-247-systemd--go-sidecar--polkit)
+7. [Pemantauan Real-Time Web GUI (N.E.X.A Pulse Monitor)](#7-pemantauan-real-time-web-gui-nexa-pulse-monitor)
 8. [Refactoring Codebase: Eliminasi Keterbatasan HuggingFace](#8-refactoring-codebase-eliminasi-keterbatasan-huggingface)
 9. [Arsitektur HTTPS Permanen & Reverse Proxy (Caddy + Azure DNS)](#9-arsitektur-https-permanen--reverse-proxy-caddy--azure-dns)
 10. [Pendaftaran Webhook Telegram & Verifikasi Sistem](#10-pendaftaran-webhook-telegram--verifikasi-sistem)
@@ -87,8 +87,8 @@ Region **Indonesia Central (Jakarta)** tersedia dalam whitelist. Ini adalah sken
 | **Cloud Provider** | Microsoft Azure | Azure for Students Subscription |
 | **Virtual Machine Name** | `nexa-server` | Dedicated Instance |
 | **Region** | `indonesiacentral` | Data Center Jakarta, Indonesia |
-| **VM Size / SKU** | `Standard_B2ats_v2` | 2 vCPUs (AMD EPYC), 1.0 GiB RAM |
-| **Operating System** | Ubuntu 24.04.4 LTS | Linux 6.17 Kernel x86_64 |
+| **VM Size / SKU** | `Standard_B2ats_v2` | 2 vCPUs (AMD EPYC), 1.0 GiB (~892 MiB Usable) RAM |
+| **Operating System** | Ubuntu 24.04 LTS | Linux 6.17 Kernel x86_64 |
 | **Public IP** | `48.193.41.76` | Static IPv4 (Primary NIC) |
 | **Private IP** | `172.16.0.4` | Virtual Network Subnet |
 | **Security Type** | Standard | Menghindari bug Trusted Launch pada B-series |
@@ -104,22 +104,22 @@ Pada Azure **Network Security Group (`nexa-server-nsg`)**, aturan Inbound dikonf
 |---|---|---|---|---|---|---|
 | **300** | `HTTP` | `80` | TCP | Any | **Allow** | Let's Encrypt ACME Challenge |
 | **320** | `HTTPS` | `443` | TCP | Any | **Allow** | Lalu Lintas Webhook & API Terenkripsi |
-| **340** | `SSH` | `22` | TCP | Any | **Allow** | Akses Remote Shell Admin |
-| **350** | `Port_3000` | `3000` | Any | Any | **Allow** | Internal N.E.X.A Server Direct |
+| **340** | `SSH` | `22` | TCP | Any | **Allow** | Akses Remote Shell Admin (Kunci Ed25519 Wajib) |
+| **350** | `Port_3000` *(Legacy NSG)* | `3000` | Any | Any | **Blocked di UFW OS** | Node.js kini hanya bind ke `127.0.0.1:3000` & diblokir UFW publik |
+
+> **Perlindungan OS (UFW):** Firewall tingkat OS hanya membuka `22/tcp`, `80/tcp`, dan `443/tcp` (`Default: deny incoming`). Permintaan langsung ke port `3000` dari luar otomatis ditolak.
 
 ---
 
 ## 5. Instalasi Runtime, Git, & Injeksi Konfigurasi
 
-### A. Instalasi Node.js 22 LTS (Hardened) & PM2
+### A. Instalasi Node.js 22 LTS (Hardened) & Go Sidecar
 ```bash
-# Update repository package & install Node.js 22 LTS (v22.23.4+ patched against CVE-2026-111497)
+# Update repository package & install Node.js 22 LTS (v22.23.4+)
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt-get install -y nodejs git
-
-# Instalasi Process Manager PM2 secara global
-sudo npm install -g pm2
 ```
+> *Catatan Cutover (Fase 5E):* Process manager PM2 global dan agen PM2+ telah dilepas permanen untuk menghemat ~47 MiB RAM fisik; seluruh manajemen proses produksi berjalan langsung di bawah `systemd`.
 
 ### B. Clone Repositori N.E.X.A
 ```bash
@@ -138,37 +138,32 @@ echo "<BASE64_ENCODED_STRING>" | base64 -d > .env
 
 ---
 
-## 6. Manajemen Proses & Autostart 24/7 (PM2 + systemd)
+## 6. Manajemen Proses & Autostart 24/7 (`systemd` + Go Sidecar + Polkit)
 
-Agar N.E.X.A otomatis menyala kembali jika VM di-restart oleh Azure, PM2 diintegrasikan dengan `systemd`:
+N.E.X.A berjalan 24/7 sebagai unit layanan **native `systemd`** tanpa perantara daemon PM2, sehingga lebih hemat memori dan terintegrasi langsung dengan cgroup v2 serta `journald`:
 
-```bash
-# 1. Menjalankan N.E.X.A sebagai daemon
-pm2 start src/app.js --name nexa-server
-
-# 2. Menyimpan daftar proses aktif
-pm2 save
-
-# 3. Mendaftarkan hook autostart ke systemd Ubuntu
-sudo env PATH=$PATH:/usr/bin /usr/lib/node_modules/pm2/bin/pm2 startup systemd -u nexa --hp /home/nexa
-```
+1. **`nexa-server.service` (Node.js Core):**
+   * User non-root `nexa`, `NODE_ENV=production`, `NODE_OPTIONS=--max-old-space-size=320`.
+   * Batas cgroup: `MemoryHigh=320M`, `MemoryMax=420M`, `Restart=always` (`RestartSec=3`, `KillSignal=SIGTERM`, `TimeoutStopSec=15`).
+   * Hardening: `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=full`.
+2. **Go Sidecar On-Demand (`nexa-io` via Socket Activation):**
+   * `nexa-log.socket` & `nexa-log.service` (`/run/nexa-log.sock`): streaming `journalctl` real-time ke `/io/logs` dengan isolasi user `nexa-log` dan `PrivateNetwork=yes` (`MemoryMax=48M`), otomatis padam saat idle >90 detik.
+   * `nexa-term.socket` & `nexa-term.service` (`/run/nexa-term.sock`): shell inspeksi terkurung (`User=nexa-term`, `ProtectHome=yes`, `IPAddressDeny=127.0.0.0/8`).
+3. **Least-Privilege Polkit (`51-nexa-monitor.rules`):**
+   * Memberikan izin eksklusif kepada user `nexa` untuk me-restart hanya `nexa-server.service` tanpa membutuhkan akses `sudo`.
 
 ---
 
-## 7. Pemantauan Real-Time Web GUI (PM2 Plus)
+## 7. Pemantauan Real-Time Web GUI (N.E.X.A Pulse Monitor)
 
-Server dihubungkan ke dashboard web **[PM2 Plus](https://app.pm2.io)** yang dapat dipantau langsung pada URL spesifik bucket Tuan:
-👉 **[N.E.X.A Server PM2 Dashboard](https://app.pm2.io/bucket/6a812fb0afc312b90dd6a671/backend/overview/servers)**:
+Sejak **v4.0.0**, pemantauan cloud eksternal (PM2 Plus / `app.pm2.io`) telah digantikan sepenuhnya oleh **N.E.X.A Pulse Monitor** yang di-host mandiri di server VPS:
+👉 **`https://nexa-server.indonesiacentral.cloudapp.azure.com/monitor/`** (Frontend: `Knightrelaxed/nexa-pulse-monitor`, dilayani sebagai aset statis dari `/opt/nexa/nexa-pulse-monitor`)
 
-```bash
-pm2 link d2uflwik6mh7tit n6r85u98vor6sly
-```
-
-### Fitur Monitoring Aktif:
-* 📈 **Live CPU & RAM Tracking:** Penggunaan RAM konstan stabil di ~150–160 MiB.
-* ⚡ **Event Loop Latency:** `0.4 ms` (Ultra-responsif).
-* 🚀 **HTTP Latency:** `1 ms` (Kecepatan jaringan lokal Jakarta).
-* 📜 **Live Streaming Logs:** Dapat melihat interaksi AI dan log Telegram secara real-time langsung dari web browser laptop/HP tanpa perlu membuka terminal SSH.
+### Fitur Monitoring & Kontrol Aktif:
+* 📈 **Live CPU, Memory & Event Loop Delay:** Telemetri `perf_hooks` dan cgroup via WebSocket `/monitor/ws/metrics` serta riwayat 7 hari dalam binary ring `/var/lib/nexa/monitor_metrics_7d.bin` (~709 KB).
+* 🟩 **168-Hour Health Heatmap & Issue Tracker:** Klasifikasi error otomatis dengan redaksi rahasia (`redactSecrets`) yang tersimpan persisten di `/var/lib/nexa/monitor_issues.json`.
+* 📜 **Direct Binary Live Logs (`/io/logs`):** Streaming log terstruktur dari Go sidecar `nexa-io` menggunakan tiket Ed25519 berumur 45 detik (`single-use JTI`).
+* 🛡️ **Kontrol Aman (`Controls`):** Restart server aman via Polkit, reset *circuit breaker* AI, dan konfigurasi aturan alert ke Mobile Bridge / Telegram, dilindungi autentikasi `scrypt` + cookie `HttpOnly` + Dual Anti-CSRF.
 
 ---
 
@@ -186,7 +181,7 @@ Seluruh codebase N.E.X.A dibersihkan dari *workaround* peninggalan Hugging Face:
 * Komentar IPv4 disesuaikan menjadi *VPS Network Best Practice*.
 
 ### 3. Pembersihan Interface & Error Message
-* `src/interfaces/telegram/adapter.js`: Pesan error internal diarahkan ke *PM2 Dashboard*.
+* `src/interfaces/telegram/adapter.js`: Pelacakan error dan log diarahkan ke *Pulse Monitor* / jurnal `systemd`.
 * `src/interfaces/whatsapp/adapter.js`: Panduan konfigurasi diarahkan ke `.env VPS`.
 * `src/interfaces/whatsapp/auth_storage.js` & `src/utils/security.js`: Dokumentasi konteks disesuaikan ke Azure VPS.
 
@@ -202,12 +197,24 @@ Telegram API secara ketat menolak pendaftaran Webhook yang menggunakan URL `http
    `nexa-server.indonesiacentral.cloudapp.azure.com`
 2. **Caddy Web Server:** Menggantikan kebutuhan manual Certbot/Nginx. Caddy otomatis meminta, memverifikasi, dan memperpanjang sertifikat SSL Let's Encrypt secara mandiri.
 
-**Konfigurasi `/etc/caddy/Caddyfile`:**
+**Konfigurasi `/etc/caddy/Caddyfile` (v4.0.0):**
 ```caddy
+{
+	admin off
+}
+
 nexa-server.indonesiacentral.cloudapp.azure.com {
-    reverse_proxy localhost:3000
+	redir /monitor /monitor/ 308
+	handle /monitor/api/*   { reverse_proxy 127.0.0.1:3000 }
+	handle /monitor/ws/*    { reverse_proxy 127.0.0.1:3000 }
+	handle_path /monitor/*  { root * /opt/nexa/nexa-pulse-monitor; file_server }
+	handle /io/logs         { reverse_proxy unix//run/nexa-log.sock }
+	handle /io/term         { reverse_proxy unix//run/nexa-term.sock }
+	handle /ws              { reverse_proxy 127.0.0.1:3000 }
+	handle                  { reverse_proxy 127.0.0.1:3000 }
 }
 ```
+*(Konfigurasi produksi juga menyuntikkan header keamanan HSTS, `X-Frame-Options DENY`, `nosniff`, dan CSP ketat khusus `/monitor/*`).*
 
 **Menerapkan Konfigurasi:**
 ```bash
@@ -240,11 +247,11 @@ https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook?url=https://nexa-ser
   {
     "status": "ALIVE",
     "service": "N.E.X.A Cloud Core",
-    "version": "3.4.3",
-    "uptime_human": "1h 8m",
-    "timestamp_jakarta": "16/8/2026, 11.32.58",
-    "memory_mb": 157,
-    "node_env": "development"
+    "version": "4.0.0",
+    "uptime_human": "0h 0m",
+    "timestamp_jakarta": "6/12/2026, 06.37.22",
+    "memory_mb": 185,
+    "node_env": "production"
   }
   ```
 
@@ -252,30 +259,28 @@ https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook?url=https://nexa-ser
 
 ## 11. Cheat Sheet Pemeliharaan & Troubleshooting
 
-### A. Cara Login Remote via SSH
+### A. Cara Login Remote via SSH (Kunci Ed25519)
 ```powershell
-ssh nexa@48.193.41.76
+ssh nexa-server
+# atau eksplisit: ssh nexa@nexa-server.indonesiacentral.cloudapp.azure.com
 ```
 
-### B. Perintah Operasional PM2 (Di Terminal Server)
+### B. Perintah Operasional `systemd` (Di Terminal Server)
 ```bash
-# Melihat status seluruh proses
-pm2 status
+# Melihat status unit nexa-server, caddy, dan sidecar
+systemctl status nexa-server.service caddy.service nexa-log.socket nexa-term.socket
 
 # Melihat log streaming secara realtime
-pm2 logs nexa-server
+sudo journalctl -u nexa-server.service -f
 
-# Melihat visual dashboard interaktif
-pm2 monit
+# Restart server setelah perubahan konfigurasi
+systemctl restart nexa-server.service
 
-# Restart server setelah update kode
-pm2 restart nexa-server
-
-# Reload konfigurasi Caddy (jika ada perubahan domain)
+# Reload konfigurasi Caddy (jika ada perubahan domain/route)
 sudo systemctl reload caddy
 ```
 
-### C. Alur Update Kode dari GitHub ke VPS (Workflow CI/CD Ringan)
+### C. Alur Update Kode dari GitHub ke VPS (Workflow CI/CD `deploy.sh`)
 Jika ada pembaruan kode di masa depan:
 1. **Di Laptop ThinkPad:**
    ```powershell
@@ -285,10 +290,10 @@ Jika ada pembaruan kode di masa depan:
    ```
 2. **Di Terminal SSH Server:**
    ```bash
-   cd ~/nexa-server && git pull && pm2 restart nexa-server
+   cd ~/nexa-server && bash ./deploy.sh
    ```
-   *(Selesai! Update aktif dalam 2 detik tanpa downtime).*
+   *(Menjalankan `npm test`, build ulang Go sidecar bila `nexa-io/` berubah, dan me-restart `nexa-server.service` cleanly via Polkit).*
 
 ---
 
-> **Kesimpulan:** N.E.X.A Cloud Core 3.0 kini telah memiliki "rumah permanen" dengan arsitektur cloud tingkat enterprise di Jakarta, respons ultra-cepat, keamanan HTTPS penuh, pemantauan realtime, dan ketahanan autostart 24/7. 🚀🦾
+> **Kesimpulan:** N.E.X.A Cloud Core v4.0.0 kini beroperasi dengan arsitektur produksi mandiri berbasis `systemd`, Go sidecar `nexa-io`, dan N.E.X.A Pulse Monitor di Jakarta, respons ultra-cepat, keamanan berlapis HTTPS + Ed25519, serta ketahanan autostart 24/7. 🚀🦾
