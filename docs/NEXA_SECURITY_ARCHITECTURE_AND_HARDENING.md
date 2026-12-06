@@ -1,7 +1,7 @@
 # N.E.X.A SECURITY ARCHITECTURE & INFRASTRUCTURE HARDENING
 **Dokumen Spesifikasi Keamanan Siber & Pertahanan Berlapis (Defense-in-Depth)**  
-*Versi Arsitektur: 3.0.0 (Production Release) | Status: Verified & Hardened (0 Vulnerabilities)*  
-*Target Infrastruktur: Azure Virtual Machine Jakarta (`Standard_B2ats_v2`) & Samsung Galaxy A33 5G*  
+*Versi Arsitektur: 4.0.0 (Production Release) | Status: Verified & Hardened (0 Vulnerabilities)*  
+*Target Infrastruktur: Azure Virtual Machine Jakarta (`Standard_B2ats_v2` / 892 MiB RAM) & Samsung Galaxy A33 5G*  
 
 ---
 
@@ -33,23 +33,28 @@ flowchart TD
         SEC_GATE --> TG_SEC[Telegram Webhook Secret Token Header]
         SEC_GATE --> CLI_TOK[CLI Console Bearer Auth: NEXA_CLI_SECRET]
         SEC_GATE --> WS_AUTH[Mobile Bridge WSS: Bearer Token Handshake]
+        SEC_GATE --> MON_AUTH[Pulse Monitor: scrypt + HttpOnly Cookie + Anti-CSRF]
+        SEC_GATE --> IO_AUTH[Go Sidecar /io/*: Single-Use Ed25519 Ticket]
         SEC_GATE --> WA_LOCK[WhatsApp Owner JID Lock]
     end
 
     subgraph Layer 4: Cryptographic Defense
         SEC_GATE --> TIMING[Constant-Time Equality: crypto.timingSafeEqual]
+        IO_AUTH --> ED_SIGN[Ed25519 Offline Signature + Android Keystore ECDSA P-256]
     end
 
     subgraph Layer 5: Host & Operating System Hardening
-        EXP --> NON_ROOT[Non-Root Execution: User 'nexa' Only]
+        EXP --> NON_ROOT[Non-Root Execution: User 'nexa', 'nexa-log', 'nexa-term']
         AZ_NSG --> SSH_ED[SSH Hardening: Ed25519 Keys Only, PasswordAuth NO]
-        EXP --> PM2_AUTO[PM2 Process Manager + Systemd Auto-Revive]
+        EXP --> SYS_UNIT[Native systemd: nexa-server.service + Least-Privilege Polkit]
+        IO_AUTH --> IO_SANDBOX[Sandboxed Go Sidecar Units: ProtectHome, IPAddressDeny]
         EXP --> NPM_CLEAN[Clean Supply Chain: 0 NPM Vulnerabilities]
     end
 
     subgraph Layer 6: Mobile Bridge & Physical Device
         WS_AUTH --> SAM_A33[Samsung Galaxy A33 5G Client]
-        SAM_A33 --> MB_SHIELD[MBankingShieldManager: Auto DexGuard/Promon Bypass]
+        SAM_A33 --> APP_USAGE[Banking-Safe AppUsageTracker: UsageStatsManager, No AccessibilityService]
+        SAM_A33 --> HW_STEPUP[Hardware Keystore ECDSA P-256 & Biometric Finance Step-Up]
         SAM_A33 --> SGL_BIND[Single-Device Connection Binding]
     end
 ```
@@ -88,7 +93,7 @@ To                         Action      From
 ## 🚪 3. Lapisan 2: Pengerasan Aplikasi & HTTP (*HTTP Gateway Hardening*)
 
 ### 3.1 Isolasi Loopback Port 3000 (`127.0.0.1`)
-Node.js dan Express.js di-bind secara eksklusif ke antarmuka loopback internal di [`src/app.js`](file:///C:/workspace/N.E.X.A%20Asistant/src/app.js):
+Node.js dan Express.js di-bind secara eksklusif ke antarmuka loopback internal di [`src/app.js`](file:///c:/workspace/nexa-server/src/app.js):
 ```javascript
 server.listen(port, '127.0.0.1', () => { ... });
 ```
@@ -139,6 +144,8 @@ app.use(cors({
 | **Telegram Webhook** | **Secret Token Header** | Memverifikasi header `X-Telegram-Bot-Api-Secret-Token` murni dari Telegram API. |
 | **NEXA CLI Console** | **Bearer Auth Token** | Mewajibkan header `Authorization: Bearer <NEXA_CLI_SECRET>` pada setiap permintaan POST & stream SSE. |
 | **Mobile Bridge WebSocket** | **Handshake Bearer + Constant-Time** | Memverifikasi `NEXA_DEVICE_SECRET` pada koneksi `wss://` dengan `crypto.timingSafeEqual`. |
+| **Pulse Monitor (`/monitor`)** | **`scrypt` + `HttpOnly` Cookie + Dual Anti-CSRF** | Hash `scrypt` (`N=16384`) dengan `timingSafeEqual` (termasuk dummy hash anti-enumerasi), cookie `nexa_mon_sid` (`HttpOnly; SameSite=Strict; Secure`), lockout 15 menit setelah 5 gagal, serta validasi `Origin` + header `X-Nexa-Monitor: 1`. |
+| **Go Sidecar (`/io/logs`, `/io/term`)** | **Ed25519 Single-Use Ticket** | Tiket 45 detik ber-JTI sekali pakai (`ticket_service.js`) dikirim lewat `Sec-WebSocket-Protocol` (`nexa-io-v1`), diverifikasi `nexa-io` via kunci publik `/etc/nexa/ticket-pub.pem`, ditambah rate limiter per IP. |
 | **WhatsApp Bridge** | **Owner JID Lock** | Memverifikasi JID dan nomor telepon terdaftar milik Tuan Faqih. |
 | **Gmail Webhook (Pub/Sub)** | **Token Query Verification** | Memverifikasi parameter `?token=<SECRET>` dengan `timingSafeEqual`. |
 
@@ -174,9 +181,10 @@ function safeEqual(a, b) {
   ```
 * Serangan tebak password (*Brute-Force / Dictionary Attack*) menjadi **100% mustahil**.
 
-### 6.2 Eksekusi Non-Root & Isolasi Hak Akses
-* Node.js, Express, dan PM2 berjalan di bawah pengguna Linux terbatas `nexa` (bukan `root`).
-* Membatasi dampak apabila terjadi kerentanan pada pustaka pihak ketiga.
+### 6.2 Eksekusi Non-Root, Isolasi `systemd` & Least-Privilege Polkit
+* **Native `systemd` (Cutover Penuh dari PM2):** `nexa-server.service` berjalan di bawah pengguna Linux non-root `nexa` (tanpa hak `sudo`) dengan pengerasan unit `NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=full`, `ReadWritePaths=/home/nexa/nexa-server /var/lib/nexa /etc/nexa -/var/log/nexa`, serta batas memori cgroup `MemoryHigh=320M` / `MemoryMax=420M`.
+* **Sandboxing Go Sidecar (`nexa-io`):** Streaming log (`nexa-log.service`, user `nexa-log`) dan terminal inspeksi (`nexa-term.service`, user `nexa-term`) berjalan *on-demand* via socket activation dengan `ProtectHome=yes`, `ProtectSystem=strict`, `NoNewPrivileges=yes`, pemblokiran direktori kode/rahasia (`InaccessiblePaths`), dan kill switch read-only `/opt/nexa/etc/terminal.enabled`. `nexa-term.service` juga memblokir seluruh loopback lokal (`IPAddressDeny=127.0.0.0/8 ::1/128`), sedangkan `nexa-log.service` mengisolasi jaringan (`PrivateNetwork=yes`) serta melakukan redaksi token rahasia otomatis sebelum log keluar.
+* **Least-Privilege Polkit Restart:** Satu-satunya aksi istimewa yang diizinkan untuk user `nexa` adalah rule `/etc/polkit-1/rules.d/51-nexa-monitor.rules` yang **hanya** mengizinkan `org.freedesktop.systemd1.manage-units` untuk `unit === "nexa-server.service"` dan `verb === "restart"`. Di Node.js, pemanggilan dilakukan lewat `execFile('systemctl', ...)` tanpa shell guna mencegah command injection.
 
 ### 6.3 Rantai Pasok Dependensi Bersih (0 NPM Vulnerabilities)
 * Paket tidak terpakai `@heyputer/puter.js` telah dihapus.
@@ -186,16 +194,13 @@ function safeEqual(a, b) {
 
 ## 📱 7. Lapisan 6: Keamanan Nexa Mobile Bridge (Samsung Galaxy A33 5G)
 
-### 7.1 M-Banking Shield (`MBankingShieldManager`)
-Aplikasi perbankan modern (Livin' by Mandiri, BCA Mobile) dilengkapi detektor keamanan *DexGuard / Promon* yang menolak berjalan jika ada *Accessibility Service* pihak ketiga yang aktif.
+### 7.1 Banking-Safe App Discipline (`UsageStatsManager`, Tanpa `AccessibilityService`)
+Aplikasi perbankan modern (Livin' by Mandiri, BCA Mobile) dilengkapi detektor keamanan *DexGuard / Promon* yang menolak berjalan atau memblokir akses jika terdapat `AccessibilityService` pihak ketiga yang aktif.
 
-`MBankingShieldManager` menyelesaikan tantangan ini dengan strategi *Dynamic Pre-Kill & Auto-Restore*:
-1. **Pre-Launch Detection:** Menyimpan daftar service aktif ke `SharedPreferences`, lalu mengosongkan `ENABLED_ACCESSIBILITY_SERVICES` sesaat sebelum aplikasi bank terbuka.
-2. **Safe Banking Session:** Aplikasi bank berjalan normal tanpa peringatan pemblokiran.
-3. **Auto-Restore:** Mengembalikan service N.E.X.A seketika setelah Tuan selesai menggunakan M-Banking.
+Sejak **v4.0.0 (`FR-CORE-03`)**, N.E.X.A Mobile Bridge **menghapus ketergantungan `AccessibilityService` secara total** dan menggantinya dengan `AppUsageTracker` berbasis API resmi **`UsageStatsManager`** (`PACKAGE_USAGE_STATS`) ditambah `FLAG_SECURE`. Dengan demikian, fitur pemantauan durasi aplikasi berjalan aman berdampingan dengan seluruh aplikasi M-Banking tanpa menyentuh maupun memodifikasi konfigurasi aksesibilitas perangkat.
 
-### 7.2 Single-Device Connection Binding
-Server `MobileBridge_WS.js` hanya mengizinkan **satu koneksi fisik aktif**. Jika HP Tuan terputus dan menyambung kembali, soket lama langsung ditutup (`4009 Replaced by new connection`) demi mencegah pembajakan sesi.
+### 7.2 Enrolmen Kunci Perangkat Keras (`ECDSA P-256`) & Single-Device Binding
+Identitas perangkat seluler dikunci secara kriptografis melalui **Android Keystore `ECDSA P-256`** (`DeviceKeystoreManager.kt`), melewati tantangan autentikasi server (`ENROLL_SUBMIT`, `TICKET_REQ`, `CHALLENGE_RESP`) dan gerbang konfirmasi biometrik (`finance_stepup_service.js`) untuk aksi finansial sensitif. Server gateway WebSocket (`/ws`) hanya mengizinkan **satu koneksi fisik aktif**; jika HP Tuan terputus dan menyambung kembali, soket lama langsung ditutup (`4009 Replaced by new connection`) demi mencegah pembajakan sesi.
 
 ---
 
@@ -224,10 +229,10 @@ Berikut bukti pengujian penetrasi aktif langsung pada server Azure:
 
 ## 🛡️ 9. Kesimpulan & Status Kepatuhan Keamanan
 
-Sistem keamanan N.E.X.A v3.4.3 memenuhi standar industri:
-* **Kerahasiaan (*Confidentiality*):** 100% Terenkripsi (TLS 1.3 + Ed25519 + Supabase RLS).
-* **Integritas (*Integrity*):** Terlindungi dari modifikasi (Timing-Safe Equal + HMAC SHA-256 Signature).
-* **Ketersediaan (*Availability*):** Dilindungi dari DoS (UFW Firewall + PM2 Auto-Restart + 1MB Limit).
+Sistem keamanan N.E.X.A v4.0.0 memenuhi standar pertahanan berlapis (*Defense-in-Depth*):
+* **Kerahasiaan (*Confidentiality*):** 100% Terenkripsi (TLS 1.3 + Ed25519 + Android Keystore ECDSA P-256 + `scrypt` + Redaksi Rahasia Otomatis + Supabase RLS).
+* **Integritas (*Integrity*):** Terlindungi dari modifikasi (Timing-Safe Equal + Ed25519 Ticket Signature + Dual Anti-CSRF).
+* **Ketersediaan (*Availability*):** Dilindungi dari DoS & kegagalan proses (UFW Firewall + `systemd` Auto-Restart `Restart=always` + `MemoryMax=420M` + 1MB Payload Limit).
 
 ---
-*Dokumen Resmi Keamanan Siber N.E.X.A v3.4.3. Diverifikasi dan disinkronkan di Azure Production Cloud.*
+*Dokumen Resmi Keamanan Siber N.E.X.A v4.0.0. Diverifikasi dan disinkronkan dengan konfigurasi Azure Production Cloud & Go Sidecar.*
