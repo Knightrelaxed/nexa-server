@@ -503,7 +503,7 @@ const LIVE_TOOL_DECLARATIONS = [
         y:            { type: 'NUMBER', description: 'Koordinat vertikal y ternormalisasi (0 - 1000). Contoh: 500 untuk tengah layar.' },
         button:       { type: 'STRING', description: 'Tombol mouse: "LEFT" (default), "RIGHT" (klik kanan/menu konteks), atau "MIDDLE".' },
         double_click: { type: 'BOOLEAN', description: 'True jika ingin melakukan klik ganda (double click), misal membuka folder/file.' },
-        target_hint:  { type: 'STRING', description: 'Nama label teks persis dari elemen/folder/tombol/menu yang ingin diklik (misal: "Downloads", "File", "Search", "Login", "Documents"). WAJIB diisi jika elemen memiliki nama teks agar sistem UI Automation mengunci target secara 100% akurat tanpa salah sasaran. Isi "" hanya jika mengeklik area kosong tanpa teks.' }
+        target_hint:  { type: 'STRING', description: 'Nama label teks persis yang tertulis pada elemen/folder/tombol/menu yang ingin diklik (misal: "Downloads", "File", "Search", "Login", "Documents"). Isi "" (string kosong) untuk tombol ikon tanpa teks (×, ☰, 🔍, ▶), thumbnail gambar/video, area kosong, atau elemen kanvas.' }
       },
       required: ['x', 'y', 'target_hint']
     }
@@ -1463,7 +1463,7 @@ async function executeLiveTool(toolName, args = {}, context = {}) {
 
           if (action === 'MUTE' || action === 'UNMUTE' || action === 'TOGGLE_MUTE') {
             const bridgeRes = await _withToolTimeout(
-              windowsBridge.sendCommand('MUTE', {}, { timeoutMs: 4000 }),
+              windowsBridge.sendCommand(action, {}, { timeoutMs: 4000 }),
               5000
             );
             return {
@@ -1537,9 +1537,24 @@ async function executeLiveTool(toolName, args = {}, context = {}) {
             };
           }
 
-          if (action === 'CLOSE_WINDOW' || action === 'CLOSE_APP' || action === 'CLOSE_TAB') {
+          if (action === 'CLOSE_TAB') {
             const bridgeRes = await _withToolTimeout(
-              windowsBridge.sendCommand('CLOSE_WINDOW', {}, { timeoutMs: 5000 }),
+              windowsBridge.sendCommand('CLOSE_TAB', {}, { timeoutMs: 5000 }),
+              6000
+            );
+            return {
+              status: bridgeRes.success ? 'SUCCESS' : 'FAILED',
+              action,
+              message: bridgeRes.message || (bridgeRes.success ? 'Tab aktif berhasil ditutup.' : 'Gagal menutup tab aktif.')
+            };
+          }
+
+          if (action === 'CLOSE_WINDOW' || action === 'CLOSE_APP') {
+            const closePayload = {};
+            if (args.target) closePayload.target = String(args.target).trim();
+            if (args.except) closePayload.except = String(args.except).trim();
+            const bridgeRes = await _withToolTimeout(
+              windowsBridge.sendCommand('CLOSE_WINDOW', closePayload, { timeoutMs: 5000 }),
               6000
             );
             return {
@@ -1915,21 +1930,6 @@ async function executeLiveTool(toolName, args = {}, context = {}) {
           double_click: args.double_click === true,
         };
         let targetHint = String(args.target_hint || args.hint || args.target || '').trim();
-
-        // Smart Fallback: If model omitted or gave empty target_hint, auto-infer from user's last turn!
-        if (!targetHint) {
-          const lastUserText = getLastUserTurnText();
-          if (lastUserText) {
-            const m = lastUserText.match(/(?:klik|buka|pilih|tekan|akses|unduh|download|baca|lihat|tampilkan)\s+(?:folder|file|berkas|dokumen|tombol|menu|ikon|tab|link|aplikasi)?\s*([a-zA-Z0-9_\-\. ]+)/i);
-            if (m && m[1]) {
-              const candidate = m[1].trim();
-              if (candidate.length >= 2 && candidate.length <= 60) {
-                targetHint = candidate;
-                console.log(`[LIVE-TOOL] 🎯 Auto-inferred target_hint '${targetHint}' from user turn: "${lastUserText}"`);
-              }
-            }
-          }
-        }
 
         if (targetHint) {
           // Clean conversational prefixes (e.g. "file Mind Map..." -> "Mind Map...", "folder Download" -> "Download")

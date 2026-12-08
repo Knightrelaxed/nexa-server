@@ -77,6 +77,8 @@ Seluruh perintah otomatisasi dieksekusi melalui fungsi `executeLiveTool` yang me
   - `y`: Angka vertikal `0.0..=1000.0`.
   - `button`: `"LEFT"`, `"RIGHT"`, atau `"MIDDLE"` (default: `"LEFT"`).
   - `double_click`: `true` / `false` (default: `false`).
+  - `target_hint`: Nama teks elemen (mis. `"Downloads"`, `"Simpan"`). Isi `""` untuk tombol ikon tanpa teks, thumbnail, atau area kanvas. Server **tidak lagi menebak** `target_hint` dari kalimat lisan pengguna: penebakan lama (regex pada giliran bicara terakhir) mengubah ucapan seperti *"klik tombol yang biru itu"* menjadi hint palsu `"yang biru itu"` sehingga klik ikon ditolak. Awalan seperti `folder`, `file`, `tombol`, `menu` tetap dibuang dari hint yang diberikan model.
+* **Perilaku di bridge:** hint dicocokkan dengan nama kontrol, `AutomationId`, dan sinonim Indonesia–Inggris. Bila tidak ada kontrol UIA di sekitar titik (mis. `<div onClick>`), klik fisik tetap dikirim ke `(x, y)` setelah uji keamanan dan oklusi, dan hasil ditandai `hint_match: "vision_fallback"`. Elemen bernama yang tidak cocok tetap membatalkan klik (`TARGET_HINT_MISMATCH`).
 * **Proteksi HUD Nexa Bridge (`is_point_inside_own_interactive_window`):**
   Jika AI salah mengira bahwa koordinat HUD kapsul mengambang (*floating pill*) Nexa Bridge adalah tombol aplikasi latar belakang, aksi otomatis ditolak secara aman (`GUARD_OWN_PROCESS`) dengan pesan error yang mengarahkan model untuk memanggil `closeWindow()`.
 
@@ -88,19 +90,21 @@ Seluruh perintah otomatisasi dieksekusi melalui fungsi `executeLiveTool` yang me
   - `x`: Koordinat horizontal opsional (0–1000) untuk target panel yang ingin digulir.
   - `y`: Koordinat vertikal opsional (0–1000) untuk target panel yang ingin digulir.
 * **Fitur Deadzone Auto-Centering Recovery:**
-  Jika parameter `x` dan `y` tidak disertakan dan kursor mouse saat ini tertinggal di area header browser / tab bar (`y < 220px`) atau taskbar (`y > screen_h - 60px`), fungsi `desktop_scroll` di bridge secara otomatis mendeteksi deadzone via `GetCursorPos` dan memindahkan kursor ke tengah konten (`norm_x: 500, norm_y: 500`) sebelum memutar roda mouse `MOUSEEVENTF_WHEEL`. Hal ini menjamin konten halaman selalu tergulir mulus tanpa tertahan di header.
+  Jika `x`/`y` tidak disertakan dan kursor tertinggal di header browser / tab bar atau taskbar (batas diskalakan DPI: 200 DIP atas, 60 DIP bawah), bridge memindahkan kursor ke area konten sebelum memutar roda mouse. Posisi X dipertahankan selama masih di layar, sehingga menggulir sidebar tidak melompat ke panel tengah. `x` atau `y` boleh dikirim sendiri-sendiri. Gulir ditolak bila titik jatuh di HUD Nexa (koordinat eksplisit) atau jendela berhak Administrator (`ELEVATED_TARGET_BLOCKED`).
 
 ### 3.3. `desktopTypeText` (Pengetikan Teks Unicode Bebas Layout)
 * **Deskripsi:** Mengetikkan teks secara otomatis ke input form atau dokumen aktif.
 * **Parameter:**
   - `text`: String teks yang akan diketikkan.
   - `press_enter`: `true` / `false` untuk menekan tombol Enter di akhir teks.
+  - `clear_first`: `true` (default) mengosongkan kolom dengan `Ctrl+A` lalu `Backspace` sebelum mengetik. Bridge benar-benar menjalankannya (sebelumnya parameter ini dikirim tetapi diabaikan sehingga teks baru menyambung ke teks lama). Isi `false` untuk menyambung di akhir teks.
 * **Proteksi Terminal Konsol:** Jika jendela aktif di latar depan adalah terminal (`cmd.exe`, `powershell.exe`, `regedit.exe`, dll.), pengetikan otomatis diblokir demi keamanan sistem.
 
 ### 3.4. `desktopPressKey` (Penekanan Tombol Virtual & Shortcut)
 * **Deskripsi:** Menekan tombol fungsional keyboard atau kombinasi tombol khusus.
 * **Parameter:**
   - `key`: `"ENTER"`, `"SPACE"`, `"ESCAPE"`, `"TAB"`, `"BACKSPACE"`, `"CTRL+C"`, `"CTRL+V"`, `"ALT+TAB"`, dll.
+  - `"CLEAR_ALL"`: mengosongkan kolom (`Ctrl+A` dilepas, lalu `Backspace`). Bila model mengirim `BACKSPACE`/`DELETE` tunggal saat Tuan meminta menghapus/membersihkan, server menaikkannya menjadi `CTRL+A+BACKSPACE`, yang di bridge juga dijalankan dua tahap.
 
 ### 3.5. `highlightElement` (Sorotan Bounding Box Visual)
 * **Deskripsi:** Menyorot elemen visual di layar monitor untuk memandu pandangan pengguna.
@@ -128,11 +132,17 @@ Seluruh perintah otomatisasi dieksekusi melalui fungsi `executeLiveTool` yang me
 ### 3.9. `taskView` (Windows Task View)
 * **Deskripsi:** Membuka tampilan Task View Windows (`Win + Tab`) secara persisten tanpa menghilang dalam sekejap.
 
+### 3.9b. `openNewTab`, `closeTab`, `navigateBack`
+* **`openNewTab(url?)`:** mengirim `OPEN_NEW_TAB`. Bridge menekan `CTRL+T`; bila `url` (atau kata kunci) diberikan, diketik lalu `Enter`. Sebelumnya aksi ini ditolak bridge dengan `UNKNOWN_ACTION`.
+* **`closeTab()`:** mengirim `CLOSE_TAB` (`CTRL+W`), hanya menutup tab aktif.
+* **`navigateBack()`:** mengirim `NAVIGATE_BACK` (`ALT+LEFT`).
+
 ### 3.10. `controlDeviceHardware` (Kendali Perangkat Keras)
 * **Aksi yang Didukung:**
   - `LAUNCH_APP`: Membuka aplikasi whitelist (Chrome, Notepad, VS Code, Calculator, Explorer, Terminal) atau tautan URL resmi yang telah divalidasi.
-  - `SET_VOLUME`: Menyesuaikan volume speaker laptop (0–100).
-  - `MUTE` / `UNMUTE`: Membisukan atau memulihkan audio laptop.
+  - `SET_VOLUME`: Mengatur volume speaker laptop (0–100) secara absolut lewat WASAPI. `0` membisukan, nilai di atas `0` membuka mute.
+  - `MUTE` / `UNMUTE` / `TOGGLE_MUTE`: diteruskan apa adanya ke bridge. `MUTE` dan `UNMUTE` idempoten; `TOGGLE_MUTE` membalik status. (Sebelumnya `UNMUTE` dan `TOGGLE_MUTE` dikirim sebagai `MUTE`.)
+  - `CLOSE_TAB`: dikirim sebagai `CLOSE_TAB` (hanya tab aktif). `CLOSE_WINDOW` / `CLOSE_APP` dikirim sebagai `CLOSE_WINDOW` dan meneruskan `target`/`except` bila ada. (Sebelumnya `CLOSE_TAB` ikut menutup seluruh jendela browser.)
   - `LOCK_SCREEN`: Mengunci workstation Windows (`LockWorkStation`).
   - `TAKE_SCREENSHOT`: Menangkap gambar layar desktop.
   - `GET_BATTERY_STATUS`: Membaca telemetri baterai real-time (persentase, status charging AC/DC).
@@ -186,5 +196,7 @@ Agar interaksi suara asisten AI tidak berhalusinasi atau memberikan klaim palsu,
 | **Graceful Close dengan Fallback Z-Order** | `src/automation/input.rs:close_active_window` | **LULUS ✅** |
 | **Dukungan Koordinat Target pada `desktopScroll`** | `src/core/Live_Tool_Registry.js` & `tests/audit_bugs.test.js` | **LULUS ✅** |
 | **Aturan Integritas Aksi & Anti-Klaim Palsu** | `src/core/Live_Voice_Engine.js` | **LULUS ✅** |
-| **Pengujian Unit Rust (`nexa-windows-bridge`)** | 118 Unit Tests (`cargo test --bin nexa-bridge`) | **118 PASS ✅** |
-| **Pengujian Unit Node.js (`nexa-server`)** | 439 Unit Tests (`npm test`) | **439 PASS ✅** |
+| **Kontrol Volume & Mute WASAPI (`IAudioEndpointVolume`)** | `src/automation/input.rs` & `src/automation/mod.rs` | **LULUS ✅** |
+| **Kontrak Tab/Keyboard (`OPEN_NEW_TAB`, `CLEAR_ALL`, `clear_first`)** | `src/automation/mod.rs`, `input.rs`, & `Live_Tool_Registry.js` | **LULUS ✅** |
+| **Pengujian Unit Rust (`nexa-windows-bridge`)** | `cargo test` (173 pass, 0 fail, 4 ignored interaktif) | **173 PASS ✅** |
+| **Pengujian Unit Node.js (`nexa-server`)** | `npm test` (561 pass, 0 fail) | **561 PASS ✅** |

@@ -375,7 +375,7 @@ Pembaruan arsitektur **v3.4** merevolusi lapisan ingress menjadi sistem terpisah
    - **Streaming Multimodal Gemini Live:** Sesi suara real-time WebRTC/WSS dengan input audio WASAPI duplex 48kHz, pembatalan gema AEC3, deteksi barge-in seketika, dan stream tangkapan layar GPU Direct3D 11 (1fps).
    - **Katalog 32 Live Tools & Kontrol Desktop Otonom:** `desktopClick` (dengan proteksi HUD), `desktopScroll` (dengan koordinat target & deadzone auto-centering), `desktopTypeText` (Unicode bebas layout + proteksi terminal), `desktopPressKey`, `highlightElement` (Native Win32 GDI Stealth Overlay Window bebas layar hitam), `pointCursor`, `clearHighlights`, `closeWindow` (WM_CLOSE dengan Z-order fallback), `getOpenWindows`, `taskView`, dan `controlDeviceHardware`.
    - **Integritas Aksi & Anti-Klaim Palsu (Prompt Directives):** Mengunci aturan mutlak larangan mengaku selesai sebelum tool dipanggil, kewajiban verifikasi visual feed kamera/layar mandiri, mandat penutupan jendela via `closeWindow()`, dan filter anti-iklan bersponsor.
-   - **Cakupan Pengujian:** Memperluas suite pengujian menjadi **439/439 Tests Passing** pada `nexa-server` dan **118/118 Tests Passing** pada `nexa-windows-bridge`.
+   - **Cakupan Pengujian:** Memperluas suite pengujian menjadi **439/439 Tests Passing** saat rilis v3.4.5 (**561/561 Tests Passing** pada v4.0.0 saat ini) di `nexa-server` dan **173 passed (4 ignored interaktif)** pada `nexa-windows-bridge`.
 
 ---
 

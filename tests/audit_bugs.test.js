@@ -155,3 +155,58 @@ test('AUDIT LIVE TOOLS: desktopScroll declaration accepts x and y and passes the
     windowsBridge.sendCommand = originalSendCommand;
   }
 });
+
+test('AUDIT LIVE TOOLS: desktopClick preserves empty target_hint for icon clicks without conversational poisoning', async () => {
+  const { executeLiveTool, noteUserTurn } = require('../src/core/Live_Tool_Registry');
+  const windowsBridge = require('../src/interfaces/bridge').windows.client;
+
+  const originalSendCommand = windowsBridge.sendCommand;
+  const recorded = [];
+  windowsBridge.sendCommand = async (action, params) => {
+    recorded.push({ action, params });
+    return { success: true, message: 'OK' };
+  };
+
+  try {
+    noteUserTurn('klik tombol yang warna biru di pojok kanan atas itu');
+    const resIcon = await executeLiveTool('desktopClick', { x: 950, y: 40, target_hint: '' });
+    assert.equal(resIcon.status, 'SUCCESS');
+    assert.equal(recorded[0].action, 'DESKTOP_CLICK');
+    assert.equal(recorded[0].params.target_hint, undefined, 'Empty target_hint must not be poisoned by conversational speech');
+
+    const resNamed = await executeLiveTool('desktopClick', { x: 500, y: 500, target_hint: 'tombol Simpan' });
+    assert.equal(resNamed.status, 'SUCCESS');
+    assert.equal(recorded[1].params.target_hint, 'Simpan');
+  } finally {
+    windowsBridge.sendCommand = originalSendCommand;
+  }
+});
+
+test('AUDIT LIVE TOOLS: controlDeviceHardware routes UNMUTE, TOGGLE_MUTE, and CLOSE_TAB distinctly on desktop', async () => {
+  const { executeLiveTool } = require('../src/core/Live_Tool_Registry');
+  const windowsBridge = require('../src/interfaces/bridge').windows.client;
+
+  const originalSendCommand = windowsBridge.sendCommand;
+  const recorded = [];
+  windowsBridge.sendCommand = async (action, params) => {
+    recorded.push({ action, params });
+    return { success: true, message: `OK ${action}` };
+  };
+
+  try {
+    await executeLiveTool('controlDeviceHardware', { action: 'MUTE' }, { deviceType: 'desktop' });
+    await executeLiveTool('controlDeviceHardware', { action: 'UNMUTE' }, { deviceType: 'desktop' });
+    await executeLiveTool('controlDeviceHardware', { action: 'TOGGLE_MUTE' }, { deviceType: 'desktop' });
+    await executeLiveTool('controlDeviceHardware', { action: 'CLOSE_TAB' }, { deviceType: 'desktop' });
+    await executeLiveTool('controlDeviceHardware', { action: 'CLOSE_WINDOW', target: 'Notepad' }, { deviceType: 'desktop' });
+
+    assert.equal(recorded[0].action, 'MUTE');
+    assert.equal(recorded[1].action, 'UNMUTE', 'UNMUTE must not be forced into MUTE');
+    assert.equal(recorded[2].action, 'TOGGLE_MUTE');
+    assert.equal(recorded[3].action, 'CLOSE_TAB', 'CLOSE_TAB must not send CLOSE_WINDOW');
+    assert.equal(recorded[4].action, 'CLOSE_WINDOW');
+    assert.equal(recorded[4].params.target, 'Notepad');
+  } finally {
+    windowsBridge.sendCommand = originalSendCommand;
+  }
+});
