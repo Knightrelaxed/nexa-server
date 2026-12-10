@@ -666,6 +666,19 @@ const LIVE_TOOL_DECLARATIONS = [
     }
   },
 
+  // ── 32-A. WINDOW MANAGEMENT: FOCUS / SWITCH WINDOW ────────────
+  {
+    name: 'focusWindow',
+    description: 'Beralih dan memfokuskan jendela aplikasi yang SUDAH terbuka di laptop tanpa membuka jendela/instans baru (contoh: "Chrome", "File Explorer", "Nexa Bridge", "VS Code", "WhatsApp"). WAJIB digunakan saat Tuan meminta "kembali ke Chrome yang tadi", "pindah ke Explorer", atau "kembali ke layar aplikasimu / Nexa Bridge" — JANGAN pakai launchApp yang membuat jendela duplikat.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        target: { type: 'STRING', description: 'Nama aplikasi atau sebagian judul jendela yang sudah terbuka (contoh: "Chrome", "Nexa Bridge", "File Explorer", "ChatGPT").' }
+      },
+      required: ['target']
+    }
+  },
+
   // ── 33. WINDOW MANAGEMENT: TASK VIEW ──────────────────────────
   {
     name: 'taskView',
@@ -673,6 +686,46 @@ const LIVE_TOOL_DECLARATIONS = [
     parameters: {
       type: 'OBJECT',
       properties: {}
+    }
+  },
+
+  // ── 34. DESKTOP INSPECTION: INSPECT SCREEN ELEMENTS (FASE 2) ──
+  {
+    name: 'inspectScreenElements',
+    description: 'Membaca daftar ringkas kontrol/tombol UIA teratas pada jendela aktif laptop (nama persis, jenis, dan koordinat 0-1000) secara read-only tanpa menggerakkan mouse. Panggil saat klik gagal dan target tidak ada di nearby_controls, atau saat halaman padat (tabel, dashboard metrik, toolbar ikon) agar Anda mengetahui label dan koordinat eksak sebelum mengeklik.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query:     { type: 'STRING', description: 'Kata kunci opsional untuk menyaring tombol/link/teks tertentu (misal: "Settings", "Install", "WebSocket"). Kosongkan untuk melihat daftar kontrol utama jendela aktif.' },
+        region:    { type: 'STRING', description: 'Wilayah layar opsional: "ALL" (default), "TOP", "BOTTOM", "LEFT", "RIGHT", atau "CENTER".' },
+        max_items: { type: 'NUMBER', description: 'Batas jumlah elemen dikembalikan (default: 25, maks: 30).' }
+      }
+    }
+  },
+
+  // ── 35. SELF UI CONTROL: CONTROL NEXA BRIDGE UI (FASE 3) ──────
+  {
+    name: 'controlBridgeUi',
+    description: 'Mengontrol antarmuka jendela Nexa Bridge sendiri secara langsung dan aman (buka/tutup panel Settings Nexa Bridge, masuk/keluar mode fullscreen/kapsul melayang, atau memfokuskan jendela Nexa Bridge). WAJIB gunakan tool ini — BUKAN desktopClick — saat Tuan meminta membuka Settings aplikasi Nexa Bridge atau mengecilkan/membesarkan tampilan Nexa Bridge.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        action: { type: 'STRING', description: 'Aksi UI internal yang diizinkan: "OPEN_SETTINGS", "CLOSE_SETTINGS", "ENTER_FULLSCREEN", "EXIT_FULLSCREEN" (mode kapsul/pill melayang), "TOGGLE_FULLSCREEN", atau "FOCUS_BRIDGE".' }
+      },
+      required: ['action']
+    }
+  },
+
+  // ── 36. DIAGNOSTICS: RECENT AUTOMATION RING BUFFER (FASE 4) ───
+  {
+    name: 'getRecentDiagnostics',
+    description: 'Membaca ringkasan ter-redaksi hingga 10 aksi otomasi desktop terakhir di RAM (kode error, jendela aktif, hint target, elemen terdekat, dan jeda detik) secara read-only. Panggil on-demand HANYA saat beberapa aksi gagal beruntun atau saat Tuan menanyakan mengapa aksi sebelumnya gagal.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        limit:         { type: 'NUMBER', description: 'Jumlah entri terakhir yang ingin dibaca (default: 10, maks: 10).' },
+        only_failures: { type: 'BOOLEAN', description: 'Set true jika hanya ingin melihat daftar aksi yang gagal.' }
+      }
     }
   }
 ];
@@ -1941,11 +1994,21 @@ async function executeLiveTool(toolName, args = {}, context = {}) {
         }
         // K3 FIX: Dynamic timeout — click can take up to ~4.6s + FIFO queue
         const res = await windowsBridge.sendCommand('DESKTOP_CLICK', payload, { timeoutMs: 9000 });
-        return {
+        const out = {
           status: res.success ? 'SUCCESS' : 'FAILED',
           action: 'desktopClick',
           result: res.message || (res.success ? `Titik (${x}, ${y}) berhasil diklik di layar desktop.` : 'Gagal mengeklik layar desktop.')
         };
+        // Fase 1: Forward compact structured diagnostic payload on failure (0 extra roundtrips)
+        if (!res.success && res.data && typeof res.data === 'object') {
+          if (res.data.error) out.error = res.data.error;
+          if (res.data.active_window) out.active_window = res.data.active_window;
+          if (Array.isArray(res.data.nearby_controls) && res.data.nearby_controls.length > 0) {
+            out.nearby_controls = res.data.nearby_controls;
+          }
+          if (res.data.suggested_action) out.suggested_action = res.data.suggested_action;
+        }
+        return out;
       }
 
       // ─────────────────────────────────────────────────────────────
@@ -2174,6 +2237,26 @@ async function executeLiveTool(toolName, args = {}, context = {}) {
       }
 
       // ─────────────────────────────────────────────────────────────
+      // 32-A. WINDOW MANAGEMENT: FOCUS / SWITCH WINDOW
+      // ─────────────────────────────────────────────────────────────
+      case 'focusWindow': {
+        const target = String(args?.target || args?.app_name || '').trim();
+        if (!target) {
+          return { status: 'ERROR', message: 'Parameter target jendela tidak boleh kosong.' };
+        }
+        const res = await _withToolTimeout(
+          windowsBridge.sendCommand('FOCUS_WINDOW', { target }, { timeoutMs: 5000 }),
+          6000
+        );
+        return {
+          status: res?.success ? 'SUCCESS' : 'FAILED',
+          action: 'focusWindow',
+          target,
+          result: res?.message || (res?.success ? `Berhasil beralih ke jendela '${target}'.` : `Gagal beralih ke jendela '${target}'.`)
+        };
+      }
+
+      // ─────────────────────────────────────────────────────────────
       // 33. WINDOW MANAGEMENT: TASK VIEW
       // ─────────────────────────────────────────────────────────────
       case 'taskView': {
@@ -2185,6 +2268,94 @@ async function executeLiveTool(toolName, args = {}, context = {}) {
           status: res.success ? 'SUCCESS' : 'FAILED',
           action: 'taskView',
           result: res.message || (res.success ? 'Tampilan Task View berhasil dibuka.' : 'Gagal membuka Task View.')
+        };
+      }
+
+      // ─────────────────────────────────────────────────────────────
+      // 34. DESKTOP INSPECTION: INSPECT SCREEN ELEMENTS (FASE 2)
+      // ─────────────────────────────────────────────────────────────
+      case 'inspectScreenElements': {
+        const payload = {};
+        if (args?.query && String(args.query).trim()) {
+          payload.query = String(args.query).trim().slice(0, 120);
+        }
+        if (args?.region && String(args.region).trim()) {
+          payload.region = String(args.region).trim().toUpperCase();
+        }
+        if (args?.max_items !== undefined) {
+          const n = Number(args.max_items);
+          if (Number.isFinite(n)) payload.max_items = Math.max(1, Math.min(30, Math.round(n)));
+        }
+        const res = await _withToolTimeout(
+          windowsBridge.sendCommand('INSPECT_SCREEN_ELEMENTS', payload, { timeoutMs: 4000 }),
+          5000
+        );
+        return {
+          status: res?.success ? 'SUCCESS' : 'FAILED',
+          action: 'inspectScreenElements',
+          active_window: res?.data?.active_window || null,
+          is_own_window: Boolean(res?.data?.is_own_window),
+          count: res?.data?.count || 0,
+          elements: Array.isArray(res?.data?.elements) ? res.data.elements : [],
+          result: res?.message || (res?.success ? 'Daftar elemen layar berhasil dipindai.' : 'Gagal memindai elemen layar.')
+        };
+      }
+
+      // ─────────────────────────────────────────────────────────────
+      // 35. SELF UI CONTROL: CONTROL NEXA BRIDGE UI (FASE 3)
+      // ─────────────────────────────────────────────────────────────
+      case 'controlBridgeUi': {
+        const ALLOWED_UI_ACTIONS = new Set([
+          'OPEN_SETTINGS',
+          'CLOSE_SETTINGS',
+          'ENTER_FULLSCREEN',
+          'EXIT_FULLSCREEN',
+          'TOGGLE_FULLSCREEN',
+          'FOCUS_BRIDGE'
+        ]);
+        const uiAction = String(args?.action || args?.ui_action || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+        if (!ALLOWED_UI_ACTIONS.has(uiAction)) {
+          return {
+            status: 'ERROR',
+            action: 'controlBridgeUi',
+            message: `Aksi UI internal '${uiAction || '(kosong)'}' tidak diizinkan. Gunakan salah satu: OPEN_SETTINGS, CLOSE_SETTINGS, ENTER_FULLSCREEN, EXIT_FULLSCREEN, TOGGLE_FULLSCREEN, FOCUS_BRIDGE.`
+          };
+        }
+        const res = await _withToolTimeout(
+          windowsBridge.sendCommand('BRIDGE_UI_CONTROL', { ui_action: uiAction }, { timeoutMs: 4000 }),
+          5000
+        );
+        return {
+          status: res?.success ? 'SUCCESS' : 'FAILED',
+          action: 'controlBridgeUi',
+          ui_action: uiAction,
+          result: res?.message || (res?.success ? `Aksi UI internal ${uiAction} berhasil dijalankan.` : `Gagal menjalankan aksi UI internal ${uiAction}.`)
+        };
+      }
+
+      // ─────────────────────────────────────────────────────────────
+      // 36. DIAGNOSTICS: RECENT AUTOMATION RING BUFFER (FASE 4)
+      // ─────────────────────────────────────────────────────────────
+      case 'getRecentDiagnostics': {
+        const payload = {};
+        if (args?.limit !== undefined) {
+          const n = Number(args.limit);
+          if (Number.isFinite(n)) payload.limit = Math.max(1, Math.min(10, Math.round(n)));
+        }
+        if (args?.only_failures !== undefined) {
+          payload.only_failures = Boolean(args.only_failures);
+        }
+        const res = await _withToolTimeout(
+          windowsBridge.sendCommand('GET_RECENT_DIAGNOSTICS', payload, { timeoutMs: 3000 }),
+          4000
+        );
+        return {
+          status: res?.success ? 'SUCCESS' : 'FAILED',
+          action: 'getRecentDiagnostics',
+          count: res?.data?.count || 0,
+          failure_count: res?.data?.failure_count || 0,
+          entries: Array.isArray(res?.data?.entries) ? res.data.entries : [],
+          result: res?.message || (res?.success ? 'Riwayat diagnostik otomasi berhasil dibaca.' : 'Gagal membaca riwayat diagnostik otomasi.')
         };
       }
 

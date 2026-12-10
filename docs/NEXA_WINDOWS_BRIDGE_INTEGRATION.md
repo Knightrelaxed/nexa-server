@@ -125,9 +125,16 @@ Seluruh perintah otomatisasi dieksekusi melalui fungsi `executeLiveTool` yang me
   - Mencegah penutupan proses kritis Windows (`csrss.exe`, `dwm.exe`, `explorer.exe`).
   - Jika jendela foreground saat pemanggilan kebetulan adalah Nexa Bridge sendiri (misalnya karena terklik atau kombinasi ALT+TAB), sistem secara cerdas mengenumerasi Z-order jendela top-level dan menutup jendela aplikasi pengguna teratas di bawahnya tanpa melempar error penutupan diri sendiri.
 
-### 3.8. `getOpenWindows` (Pendataan Jendela Aktif)
-* **Deskripsi:** Mengambil daftar seluruh jendela aplikasi pengguna yang sedang terbuka di layar desktop.
-* Mengembalikan array objek berisi `title`, `process_name`, `pid`, dan status `is_foreground`.
+### 3.8. `getOpenWindows` & `focusWindow` (Pendataan & Fokus Jendela Aktif)
+* **`getOpenWindows()`:** Mengambil daftar seluruh jendela aplikasi pengguna yang sedang terbuka di layar desktop (`title`, `process_name`, `pid`, `is_foreground`).
+* **`focusWindow(target)`:** Mengirim `FOCUS_WINDOW` untuk beralih ke jendela yang sudah terbuka (`"Chrome"`, `"Nexa Bridge"`, `"File Explorer"`, dll.) tanpa membuka jendela duplikat via `launchApp`.
+
+### 3.8b. Closed-Loop Structured Feedback (Fase 1–4)
+* **Fase 1 — Rich Failure Payload pada `desktopClick`:** Ketika `DESKTOP_CLICK` gagal, `Live_Tool_Registry.js` meneruskan `error`, `active_window`, daftar hingga 8 `nearby_controls` (`0..1000`), dan `suggested_action` ke Gemini Live agar model langsung mengoreksi target tanpa menebak koordinat berulang.
+* **Fase 2 — `inspectScreenElements(query?, region?, max_items?)`:** Tool *read-only* (`INSPECT_SCREEN_ELEMENTS`) untuk membaca daftar kontrol UIA teratas pada jendela aktif (mendukung Tier-2 `Text` pada SPA modern, maks 30 item).
+* **Fase 3 — `controlBridgeUi(action)`:** Tool allow-listed (`BRIDGE_UI_CONTROL`) untuk mengendalikan UI internal Nexa Bridge (`OPEN_SETTINGS`, `CLOSE_SETTINGS`, `ENTER_FULLSCREEN`, `EXIT_FULLSCREEN`, `TOGGLE_FULLSCREEN`, `FOCUS_BRIDGE`) secara aman tanpa menembus `GUARD_OWN_PROCESS`.
+* **Fase 4 — `getRecentDiagnostics(limit?, only_failures?)`:** Tool *read-only* on-demand (`GET_RECENT_DIAGNOSTICS`) untuk membaca hingga 10 entri ring buffer diagnostik ter-redaksi di RAM (0 overhead token selama sesi normal).
+* **Hardening Gateway (`gateway.js`):** Error protokol klien WebSocket (`WS_ERR_EXPECTED_MASK` / `WS_ERR_*`) kini mengakhiri soket korup secara bersih tanpa memicu alarm merah palsu di Pulse Monitor untuk gangguan jaringan tunggal, dan tetap tereskalasi otomatis bila terjadi burst (`>= 3` dalam 5 menit).
 
 ### 3.9. `taskView` (Windows Task View)
 * **Deskripsi:** Membuka tampilan Task View Windows (`Win + Tab`) secara persisten tanpa menghilang dalam sekejap.
@@ -198,5 +205,6 @@ Agar interaksi suara asisten AI tidak berhalusinasi atau memberikan klaim palsu,
 | **Aturan Integritas Aksi & Anti-Klaim Palsu** | `src/core/Live_Voice_Engine.js` | **LULUS ✅** |
 | **Kontrol Volume & Mute WASAPI (`IAudioEndpointVolume`)** | `src/automation/input.rs` & `src/automation/mod.rs` | **LULUS ✅** |
 | **Kontrak Tab/Keyboard (`OPEN_NEW_TAB`, `CLEAR_ALL`, `clear_first`)** | `src/automation/mod.rs`, `input.rs`, & `Live_Tool_Registry.js` | **LULUS ✅** |
-| **Pengujian Unit Rust (`nexa-windows-bridge`)** | `cargo test` (173 pass, 0 fail, 4 ignored interaktif) | **173 PASS ✅** |
-| **Pengujian Unit Node.js (`nexa-server`)** | `npm test` (561 pass, 0 fail) | **561 PASS ✅** |
+| **Closed-Loop Feedback (Fase 1–4), `focusWindow`, & WS Error Policy** | `Live_Tool_Registry.js`, `gateway.js`, `diagnostics.rs`, `snap.rs`, `gateway_ws_error_policy.test.js` | **LULUS ✅** |
+| **Pengujian Unit Rust (`nexa-windows-bridge`)** | `cargo test` (189 pass, 0 fail, 4 ignored interaktif) | **189 PASS ✅** |
+| **Pengujian Unit Node.js (`nexa-server`)** | `npm test` (565 pass, 0 fail) | **565 PASS ✅** |

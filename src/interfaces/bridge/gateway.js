@@ -23,6 +23,66 @@ const WS_UPGRADE_MAX_PER_MIN = 30;
 const WS_UPGRADE_MAX_BUCKETS = 512;
 const upgradeRateBuckets = new Map();
 
+// Sliding-window tracker for client/network WebSocket protocol errors (e.g. WS_ERR_EXPECTED_MASK on LTE->Wi-Fi handoff)
+const WS_PROTOCOL_ERR_WINDOW_MS = 5 * 60_000;
+const WS_PROTOCOL_ESCALATE_THRESHOLD = 3;
+const protocolErrorBuckets = new Map();
+
+const TRANSIENT_TRANSPORT_CODES = new Set([
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ECONNABORTED',
+  'ERR_STREAM_PREMATURE_CLOSE'
+]);
+
+/**
+ * Classify a WebSocket socket error into client/transport protocol noise vs genuine server error.
+ * RFC 6455 client framing errors (WS_ERR_EXPECTED_MASK, WS_ERR_INVALID_OPCODE, etc.) typically occur
+ * when a mobile cellular NAT/proxy or abrupt network handoff corrupts bytes mid-frame.
+ */
+function classifyWsSocketError(err) {
+  const code = String((err && err.code) || '').trim();
+  const msg = String((err && err.message) || '');
+  const isWsProtocolErr =
+    code.startsWith('WS_ERR_') ||
+    /Invalid WebSocket frame:/i.test(msg);
+  const isTransportReset = TRANSIENT_TRANSPORT_CODES.has(code);
+
+  if (isWsProtocolErr) {
+    return {
+      kind: 'client_protocol',
+      code: code || 'WS_ERR_PROTOCOL',
+      shouldTerminate: true
+    };
+  }
+  if (isTransportReset) {
+    return {
+      kind: 'transport_reset',
+      code,
+      shouldTerminate: true
+    };
+  }
+  return {
+    kind: 'server_error',
+    code: code || 'UNKNOWN',
+    shouldTerminate: false
+  };
+}
+
+function recordProtocolErrorBurst(key, now = Date.now()) {
+  const prev = protocolErrorBuckets.get(key) || [];
+  const active = prev.filter(ts => now - ts < WS_PROTOCOL_ERR_WINDOW_MS);
+  active.push(now);
+  protocolErrorBuckets.set(key, active);
+  if (protocolErrorBuckets.size > 64) {
+    for (const [k, list] of protocolErrorBuckets.entries()) {
+      if (list.every(ts => now - ts >= WS_PROTOCOL_ERR_WINDOW_MS)) protocolErrorBuckets.delete(k);
+    }
+  }
+  return active.length;
+}
+
 function isLoopbackAddress(addr) {
   const clean = String(addr || '').trim();
   return clean === '127.0.0.1' || clean === '::1' || clean === '::ffff:127.0.0.1';
@@ -322,11 +382,35 @@ function initWebSocket(server) {
     });
 
     ws.on('error', (err) => {
-      console.error(`[BRIDGE-GATEWAY] Socket error on [${ws.deviceType}]:`, err.message);
+      const device = ws.deviceType || 'unknown';
+      const safeIp = sanitizeLogToken(ws.clientIp || 'unknown', 64);
+      const info = classifyWsSocketError(err);
+
+      if (info.shouldTerminate) {
+        try { ws.terminate(); } catch (_) {}
+      }
+
+      if (info.kind === 'client_protocol' || info.kind === 'transport_reset') {
+        const burstCount = recordProtocolErrorBurst(`${device}:${info.code}`);
+        console.warn(
+          `[BRIDGE-GATEWAY] Transient ${info.kind} on [${device}] ip=${safeIp} code=${info.code} (burst=${burstCount}/${WS_PROTOCOL_ESCALATE_THRESHOLD} in 5m): ${err.message} — socket terminated for clean client reconnect.`
+        );
+        if (burstCount >= WS_PROTOCOL_ESCALATE_THRESHOLD) {
+          try {
+            require('../../monitor').recordIssue('BRIDGE', err, {
+              severity: 'warning',
+              route: `WSS /ws (${device})`
+            });
+          } catch (_) {}
+        }
+        return;
+      }
+
+      console.error(`[BRIDGE-GATEWAY] Socket error on [${device}] ip=${safeIp}:`, err.message);
       try {
         require('../../monitor').recordIssue('BRIDGE', err, {
           severity: 'error',
-          route: `WSS /ws (${ws.deviceType || 'unknown'})`
+          route: `WSS /ws (${device})`
         });
       } catch (_) {}
     });
@@ -379,5 +463,8 @@ module.exports = {
   closeWebSocket,
   getWss,
   resolveDeviceType,
-  resolveTrustedClientIp
+  resolveTrustedClientIp,
+  classifyWsSocketError,
+  recordProtocolErrorBurst,
+  _resetProtocolErrorBuckets: () => protocolErrorBuckets.clear()
 };
