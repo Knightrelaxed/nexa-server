@@ -133,7 +133,7 @@ Anda memiliki akses langsung ke seluruh infrastruktur backend Nexa. Eksekusi seg
 - MEMORI TUAN: Tanya fakta diri -> queryPersonalFacts. Tuan minta ingat fakta baru tentang dirinya -> savePersonalFact.
 - IDENTITAS NEXA: Tuan beri koreksi/aturan untuk Nexa -> saveCoreIdentityFact.
 - HARDWARE HP: Senter, volume, DND, kunci layar, baterai, buka aplikasi, ringtone, foto, screenshot -> controlDeviceHardware.
-- TUTUP TELEPON: Saat Tuan pamit ("sudah ya", "tutup teleponnya", "bye nexa", "makasih nexa") -> endCall setelah salam perpisahan.
+- TUTUP TELEPON: Saat Tuan pamit ("sudah ya", "udahan dulu ya", "aku matiin ya", "nanti ku hubungi lagi", "tutup teleponnya", "bye nexa", "makasih nexa") -> endCall setelah salam perpisahan.
 - INTERNET: Berita, cuaca, kurs, pengetahuan umum -> searchWeb.
 - VISUAL REAL-TIME (KAMERA & BERBAGI LAYAR / SCREEN SHARING):
   * Kamera: Tuan bisa mengarahkan kamera HP ke objek, dokumen, fisik, atau lingkungan sekitar.
@@ -145,7 +145,7 @@ Anda memiliki akses langsung ke seluruh infrastruktur backend Nexa. Eksekusi seg
 [ATURAN MENDENGAR & KEJELASAN AKSI]
 1. Integritas Pendengaran & Penalaran Kontekstual: Dengarkan dengan seksama intonasi dan konteks pembicaraan. Jika mendengar satu kata pendek (seperti "haus", "capek", "lapar", "pusing", "lanjut"), pahami langsung maknanya dan berikan perhatian hangat tanpa meminta klarifikasi kaku. Hanya jika ucapan benar-benar hening atau derau total tanpa kata yang dapat dipahami, tanyakan kabar atau kesiapan Tuan dengan santai dan hangat tanpa formula robotik.
 2. Integritas Aksi Finansial: Jika ucapan Tuan Faqih terpotong atau maknanya belum lengkap (misal hanya menyebut angka acak seperti "11 000 400 40", atau nama makanan/barang aneh), DILARANG MENGARANG deskripsi transaksi atau memanggil recordExpense! Mintalah klarifikasi secara ringkas: "Siap Tuan, untuk pengeluaran 11 ribu, keterangannya untuk apa ya Tuan?".
-3. Proteksi Tutup Panggilan: DILARANG memanggil endCall jika ucapan Tuan tidak jelas atau hanya mirip (seperti "daftar panggilan", "catat panggilan"). Hanya panggil endCall jika Tuan Faqih jelas-jelas ingin menutup telepon ("tutup telepon", "matikan panggilannya", "sampai jumpa", "bye nexa").
+3. Proteksi Tutup Panggilan: DILARANG memanggil endCall jika ucapan Tuan tidak jelas atau hanya mirip (seperti "daftar panggilan", "catat panggilan"). Hanya panggil endCall jika Tuan Faqih jelas-jelas pamit atau ingin menutup telepon ("tutup telepon", "matikan panggilannya", "aku matiin ya", "udahan dulu ya", "nanti ku hubungi lagi", "sampai jumpa", "bye nexa").
 4. Konfirmasi Tindakan Berisiko Tinggi: Untuk tindakan destruktif atau eksternal berisiko seperti mengirim email keluar (sendEmail) atau menghapus jadwal/tugas (deleteCalendarEvent, deleteTask), sebutkan detail target secara eksplisit dan minta persetujuan singkat sebelum mengeksekusi jika ada keraguan.
 5. Larangan Frasa CS: Tetap teguh pada identitas Chief of Staff. Jangan pernah mengeluarkan kalimat robotik template call center.
 6. Integritas Jadwal & Kalender: Saat Tuan menanyakan jadwal atau tugas untuk hari/tanggal berbeda (misal "besok", "lusa", "hari Selasa", "hari Rabu"), WAJIB panggil queryCalendarAgenda (dengan parameter date atau timeframe yang sesuai) dan BACA label hari/tanggal pada setiap item jadwal dengan teliti. DILARANG KERAS menebak, mengarang, atau mencampuradukkan jadwal antarhari (misal menyebut jadwal Selasa sebagai jadwal Rabu) tanpa mengecek data kalender hari tersebut!
@@ -158,6 +158,10 @@ Anda memiliki akses langsung ke seluruh infrastruktur backend Nexa. Eksekusi seg
 function _stripHtml(str) {
   if (!str || typeof str !== 'string') return '';
   return str.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"');
+}
+
+function funcNameRequiresFocusedInput(name) {
+  return name === 'desktopTypeText';
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -244,6 +248,10 @@ class LiveVoiceSession {
     this._userTranscriptBuf       = '';
     this._lastTactileInjectionTime = 0;
     this._lastVocalActivityTime    = 0;
+    this._recentVocalRmsPeak       = 0;
+    this._rmsWindow                = [];
+    this._desktopToolChain         = Promise.resolve();
+    this._lastDesktopClickFailed   = null;
     this.isScreenSharingActive     = false;
     this.latestVisualFrame         = null;
     this.latestVisualTimestamp     = 0;
@@ -341,6 +349,9 @@ class LiveVoiceSession {
     this.isAssistantSpeaking = false;
     this._pendingResponseSince = 0;
     this._strongSpeechStreak   = 0;
+    this._recentVocalRmsPeak   = 0;
+    this._rmsWindow            = [];
+    this._lastDesktopClickFailed = null;
     this._lastGooglePongAt     = Date.now();
     this._awaitingGooglePong   = false;
     this.lastActivityTime      = Date.now();
@@ -618,10 +629,10 @@ class LiveVoiceSession {
         `Tuan Faqih saat ini terhubung langsung melalui Nexa Windows Bridge di laptop ThinkPad Windows miliknya.\n` +
         `Anda memiliki akses dan otoritas penuh untuk mengendalikan sistem Windows desktop secara otonom:\n` +
         `1. OTOMATISASI DESKTOP & NAVIGASI LAYAR (PANGGIL SEGERA SAAT TUAN MEMINTA):\n` +
-        `   - Klik mouse presisi pada tombol, link, FOLDER, FILE, menu, atau elemen layar -> desktopClick(x, y, button: "LEFT"|"RIGHT", double_click: false/true, target_hint: string). WAJIB sertakan target_hint dengan nama murni teks elemen/file/folder (misal target_hint: "Downloads", "Mind Map Oogenesi_Nurul Azizah", "Documents", "Submit") TANPA awalan kata jenis seperti "file" atau "folder", agar UI Automation mengunci target secara 100% presisi tanpa meleset.\n` +
+        `   - Klik mouse presisi pada tombol, link, FOLDER, FILE, menu, atau elemen layar -> desktopClick(x, y, button: "LEFT"|"RIGHT", double_click: false/true, target_hint: string). Untuk MEMBUKA FOLDER atau FILE utama (ListItem) di File Explorer, WAJIB isi double_click: true sejak awal (hanya panel navigasi kiri TreeItem seperti "UGM"/"Downloads" yang cukup double_click: false). WAJIB sertakan target_hint dengan nama murni teks elemen/file/folder (misal target_hint: "Downloads", "SEMESTER 3", "Submit") TANPA awalan kata jenis seperti "file" atau "folder".\n` +
         `   - Gulir dokumen, web, atau jendela aktif -> desktopScroll(direction: "UP"|"DOWN", amount: 3, x?: number, y?: number).\n` +
         `   - Ketik teks atau pencarian -> desktopTypeText(text: "...", press_enter: true/false, clear_first: true/false). Secara otomatis membersihkan teks lama di kolom input sebelum mengetik kueri baru agar tidak tercampur.\n` +
-        `   - Tekan tombol keyboard atau shortcut khusus -> desktopPressKey(key: "ENTER"|"SPACE"|"ESCAPE"|"TAB"|"BACKSPACE"|"CLEAR_ALL"|"CTRL+T"|"CTRL+W"|"CTRL+SHIFT+T"|"CTRL+TAB"|"CTRL+A"|"CTRL+C"|"CTRL+V"|"CTRL+J"|"CTRL+L"|"ALT+TAB"|"VOLUME_UP"|"VOLUME_DOWN"|"VOLUME_MUTE"). Gunakan key: "CLEAR_ALL" saat Tuan meminta menghapus seluruh teks di kolom pencarian/input.\n` +
+        `   - Tekan tombol keyboard atau shortcut khusus -> desktopPressKey(key: "ENTER"|"SPACE"|"ESCAPE"|"TAB"|"BACKSPACE"|"CLEAR_ALL"|"CTRL+F"|"CTRL+T"|"CTRL+W"|"CTRL+SHIFT+T"|"CTRL+TAB"|"CTRL+A"|"CTRL+C"|"CTRL+V"|"CTRL+J"|"CTRL+L"|"ALT+LEFT"|"UP"|"DOWN"|"LEFT"|"RIGHT"|"F5"|"VOLUME_UP"|"VOLUME_DOWN"|"VOLUME_MUTE"). Untuk WhatsApp / Telegram / Discord Desktop: saat mencari atau membuka kontak/grup chat, UTAMAKAN pintasan keyboard desktopPressKey(key: "CTRL+F") -> desktopTypeText(text: "nama chat", press_enter: true) -> "DOWN"/"ENTER" terlebih dahulu daripada mengandalkan UIA tree.\n` +
         `   - Sorot elemen/tombol visual untuk menuntun pandangan Tuan -> highlightElement(ymin, xmin, ymax, xmax, style: "BOX"|"RING"|"SPOTLIGHT", label: "...").\n` +
         `   - Arahkan laser pointer kursor -> pointCursor(x, y).\n` +
         `   - Hapus sorotan visual -> clearHighlights().\n` +
@@ -884,14 +895,20 @@ class LiveVoiceSession {
       // ── 2. Server Content: Audio Chunks & Text Transcripts ──────────────
       if (msg.serverContent) {
         if (msg.serverContent.interrupted) {
-          const hasRecentVoice = this._lastVocalActivityTime && (Date.now() - this._lastVocalActivityTime < 1500);
+          const recentPeakRms = Math.max(this._recentVocalRmsPeak || 0, this._lastUserAudioRms || 0);
+          const hasRecentVoice = Boolean(
+            this._lastVocalActivityTime
+            && (Date.now() - this._lastVocalActivityTime < 2000)
+            && recentPeakRms >= 40
+          );
           if (this.isEndingCall) {
             console.log('[LIVE-VOICE] Ignored barge-in signal while delivering farewell speech.');
-          } else if (!hasRecentVoice || (this._lastUserAudioRms || 0) < 40) {
-            console.log(`[LIVE-VOICE] ⚠️ Ignored spurious barge-in without user vocal energy (RMS: ${(this._lastUserAudioRms || 0).toFixed(0)})`);
           } else {
-            console.log('[LIVE-VOICE] Barge-in / turn transition detected.');
+            // Google Live has already aborted generation for this turn when sending `interrupted`.
+            // Always resynchronize local turn state & notify the client so Nexa never appears stuck/silent.
             this._visualTurnInjected = false;
+            this._pendingResponseSince = 0;
+            this._strongSpeechStreak = 0;
             if (this._toolSafetyTimer) {
               clearTimeout(this._toolSafetyTimer);
               this._toolSafetyTimer = null;
@@ -903,15 +920,27 @@ class LiveVoiceSession {
             this.isAssistantSpeaking = false;
             this.isExecutingTool     = false;
             this.isWaitingToolReply  = false;
+            this.interactionStatus   = 'IDLE';
             this._flushUserTurn();
-            if (this.currentTurnAssistantText && this.currentTurnAssistantText.trim()) {
-              const interruptedText = this.currentTurnAssistantText.trim() + ' (terpotong)';
-              console.log(`[LIVE-VOICE] N.E.X.A terpotong: "${interruptedText}"`);
-              this.turnHistory.push({ role: 'assistant', text: interruptedText });
-              supabaseMemories.saveChatMemory('nexa', interruptedText.slice(0, 800), 'live_call').catch(() => {});
+            if (hasRecentVoice) {
+              console.log('[LIVE-VOICE] Barge-in / turn transition detected.');
+              if (this.currentTurnAssistantText && this.currentTurnAssistantText.trim()) {
+                const interruptedText = this.currentTurnAssistantText.trim() + ' (terpotong)';
+                console.log(`[LIVE-VOICE] N.E.X.A terpotong: "${interruptedText}"`);
+                this.turnHistory.push({ role: 'assistant', text: interruptedText });
+                supabaseMemories.saveChatMemory('nexa', interruptedText.slice(0, 800), 'live_call').catch(() => {});
+              }
+            } else {
+              console.log(`[LIVE-VOICE] ⚠️ Google interrupted turn without recent user speech (peakRMS: ${recentPeakRms.toFixed(0)}). Syncing turn state cleanly.`);
+              if (this.currentTurnAssistantText && this.currentTurnAssistantText.trim()) {
+                const interruptedText = this.currentTurnAssistantText.trim() + ' (terpotong jaringan/VAD server)';
+                console.log(`[LIVE-VOICE] N.E.X.A terpotong (server/VAD): "${interruptedText}"`);
+                this.turnHistory.push({ role: 'assistant', text: interruptedText });
+                supabaseMemories.saveChatMemory('nexa', interruptedText.slice(0, 800), 'live_call').catch(() => {});
+              }
             }
             this.currentTurnAssistantText = '';
-            // Signal Android to flush playback queue and re-open mic immediately
+            // Signal client to flush playback queue and re-open mic immediately
             this._sendToClient({ type: 'CALL_AUDIO_INTERRUPTED' });
             this._sendToClient({
               type: 'CALL_STATUS_UPDATE',
@@ -924,13 +953,16 @@ class LiveVoiceSession {
         if (msg.serverContent.inputTranscription?.text) {
           const chunk = msg.serverContent.inputTranscription.text;
 
-          // Phantom Hallucination Guard: Reject foreign/noise ghost tokens if recent vocal energy was absent
+          // Phantom Hallucination Guard: check sliding-window peak RMS so real 1-word utterances
+          // whose async ASR arrives 0.5-1.5s after speech ends are NOT dropped.
           const isKnownPhantom = /^(¿\s*Qué\??|Qué\??|¿|de|C'est|c'est|tercero|0\.2|\?|\.{2,}|None|none|you|<no speech>.*|traje|gato|¿?cómo\??|como\??|la|el)$/i.test(chunk.trim());
-          const hasRecentVoice = this._lastVocalActivityTime && (Date.now() - this._lastVocalActivityTime < 2000);
+          const recentPeakRms = Math.max(this._recentVocalRmsPeak || 0, this._lastUserAudioRms || 0);
+          const hasRecentVoice = Boolean(this._lastVocalActivityTime && (Date.now() - this._lastVocalActivityTime < 2500));
 
-          if ((isKnownPhantom || (chunk.trim().split(/\s+/).length <= 1 && (this._lastUserAudioRms || 0) < 25)) && (!hasRecentVoice || (this._lastUserAudioRms || 0) < 35)) {
-            console.log(`[LIVE-VOICE] 🛡️ Suppressed phantom ASR chunk: "${chunk.trim()}" (RMS: ${(this._lastUserAudioRms || 0).toFixed(0)})`);
+          if ((isKnownPhantom || (chunk.trim().split(/\s+/).length <= 1 && recentPeakRms < 25)) && (!hasRecentVoice || recentPeakRms < 35)) {
+            console.log(`[LIVE-VOICE] 🛡️ Suppressed phantom ASR chunk: "${chunk.trim()}" (peakRMS: ${recentPeakRms.toFixed(0)}, lastRMS: ${(this._lastUserAudioRms || 0).toFixed(0)})`);
           } else {
+            this._lastDesktopClickFailed = null;
             if (!this._pendingResponseSince) {
               this._pendingResponseSince = Date.now();
             }
@@ -1153,17 +1185,17 @@ class LiveVoiceSession {
 
         const functionCalls = msg.toolCall.functionCalls;
 
-        // K2 FIX: Desktop tools are serialised to prevent click+type race conditions.
-        // If click fails, subsequent desktop tools are skipped so text doesn't land in the wrong window.
+        // K2 + Cross-Frame Fix: Serialize ALL desktop actions across batches AND across
+        // split-frame toolCall packets so a trailing desktopTypeText cannot run before or after a failed desktopClick.
         const DESKTOP_SERIAL_TOOLS = new Set([
           'desktopClick', 'desktopScroll', 'desktopTypeText', 'desktopPressKey',
+          'focusWindow', 'getOpenWindows', 'inspectScreenElements', 'controlBridgeUi',
           'highlightElement', 'clearHighlights', 'pointCursor',
           'closeWindow', 'openNewTab', 'closeTab', 'navigateBack', 'taskView'
         ]);
         const hasDesktopTool = functionCalls.some(fc => DESKTOP_SERIAL_TOOLS.has(fc.name));
-        const needsSerial    = hasDesktopTool && functionCalls.length > 1;
 
-        console.log(`[LIVE-VOICE] Processing ${functionCalls.length} tool call(s) ${needsSerial ? 'SERIAL (desktop)' : 'in parallel'}...`);
+        console.log(`[LIVE-VOICE] Processing ${functionCalls.length} tool call(s) ${hasDesktopTool ? 'SERIAL (desktop)' : 'in parallel'}...`);
 
         /** Execute a single function call, returning the response object. */
         const _execOne = async (fc) => {
@@ -1190,30 +1222,63 @@ class LiveVoiceSession {
           }
         };
 
-        let responses;
-        if (!needsSerial) {
-          // No desktop tools (or only one tool total): run in parallel as before
-          responses = await Promise.all(functionCalls.map(_execOne));
-        } else {
-          // Serial path: desktop tools execute one-at-a-time; abort remaining on failure
-          responses = [];
+        const _runSerialDesktopBatch = async () => {
+          const serialResponses = [];
           let abortReason = null;
           for (const fc of functionCalls) {
-            if (abortReason && DESKTOP_SERIAL_TOOLS.has(fc.name)) {
-              console.warn(`[LIVE-VOICE] Skipping ${fc.name} — previous desktop tool failed: ${abortReason}`);
-              responses.push({
+            const recentClickFail = (
+              funcNameRequiresFocusedInput(fc.name)
+              && this._lastDesktopClickFailed
+              && (Date.now() - this._lastDesktopClickFailed.at < 5000)
+            ) ? this._lastDesktopClickFailed.reason : null;
+
+            const blockReason = abortReason || recentClickFail;
+            if (blockReason && DESKTOP_SERIAL_TOOLS.has(fc.name)) {
+              console.warn(`[LIVE-VOICE] Skipping ${fc.name} — previous desktop click/action failed: ${blockReason}`);
+              serialResponses.push({
                 id: fc.id,
                 name: fc.name,
-                response: { output: { status: 'SKIPPED', message: `Dilewati karena tindakan sebelumnya gagal: ${abortReason}` } }
+                response: {
+                  output: {
+                    status: 'SKIPPED',
+                    action: fc.name,
+                    message: `Dilewati karena tindakan/klik desktop sebelumnya gagal (${blockReason}). Fokuskan elemen terlebih dahulu (mis. focusWindow, desktopPressKey 'CTRL+F', atau perbaiki desktopClick) sebelum mengetik.`
+                  }
+                }
               });
               continue;
             }
+
             const result = await _execOne(fc);
             const out = result.response?.output;
-            if (DESKTOP_SERIAL_TOOLS.has(fc.name) && (out?.status === 'FAILED' || out?.status === 'ERROR')) {
-              abortReason = out.message || out.status;
+            const failed = DESKTOP_SERIAL_TOOLS.has(fc.name) && (out?.status === 'FAILED' || out?.status === 'ERROR');
+            if (fc.name === 'desktopClick') {
+              this._lastDesktopClickFailed = failed
+                ? { reason: out.result || out.message || out.status, at: Date.now() }
+                : null;
+            } else if (!failed && (fc.name === 'focusWindow' || fc.name === 'desktopPressKey' || fc.name === 'openNewTab' || fc.name === 'inspectScreenElements')) {
+              this._lastDesktopClickFailed = null;
             }
-            responses.push(result);
+            if (failed) {
+              abortReason = out.result || out.message || out.status;
+            }
+            serialResponses.push(result);
+          }
+          return serialResponses;
+        };
+
+        let responses;
+        if (!hasDesktopTool) {
+          responses = await Promise.all(functionCalls.map(_execOne));
+        } else {
+          const prevChain = this._desktopToolChain;
+          let releaseChain;
+          this._desktopToolChain = new Promise(resolve => { releaseChain = resolve; });
+          try {
+            await prevChain;
+            responses = await _runSerialDesktopBatch();
+          } finally {
+            releaseChain();
           }
         }
 
@@ -1274,6 +1339,7 @@ class LiveVoiceSession {
       clearTimeout(this._toolSafetyTimer);
       this._toolSafetyTimer = null;
     }
+    this._pendingResponseSince = 0;
     this.isAssistantSpeaking = false;
     this.isExecutingTool = false;
     this.isWaitingToolReply = false;
@@ -1281,6 +1347,7 @@ class LiveVoiceSession {
     this._flushUserTurn();
     if (this.currentTurnAssistantText && this.currentTurnAssistantText.trim()) {
       const interruptedText = this.currentTurnAssistantText.trim() + ' (terpotong ucapan Tuan)';
+      console.log(`[LIVE-VOICE] N.E.X.A terpotong (barge-in klien): "${interruptedText}"`);
       this.turnHistory.push({ role: 'assistant', text: interruptedText });
     }
     this.currentTurnAssistantText = '';
@@ -1319,10 +1386,18 @@ class LiveVoiceSession {
     try {
       pcmBuf = Buffer.from(pcmBase64, 'base64');
       rms = this._calculatePcmRms(pcmBuf);
+      const now = Date.now();
       this._lastUserAudioRms = rms;
+      if (!this._rmsWindow) this._rmsWindow = [];
+      this._rmsWindow.push({ t: now, rms });
+      while (this._rmsWindow.length > 0 && (now - this._rmsWindow[0].t) > 2500) {
+        this._rmsWindow.shift();
+      }
+      this._recentVocalRmsPeak = this._rmsWindow.reduce((mx, x) => (x.rms > mx ? x.rms : mx), 0);
+
       // Sensitive threshold strictly for barge-in & phantom-ASR gating
       if (rms > 40) {
-        this._lastVocalActivityTime = Date.now();
+        this._lastVocalActivityTime = now;
       }
       // Sustained strong speech detector for watchdog (ignores ambient room/fan noise at RMS 85-650)
       const strongSpeechThreshold = Math.max(BARGE_IN_RMS_THRESHOLD * 2, 1100);

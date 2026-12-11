@@ -458,7 +458,7 @@ const LIVE_TOOL_DECLARATIONS = [
   // ── 21. CALL: END CALL / HANG UP ──────────────────────────────
   {
     name: 'endCall',
-    description: 'Mengakhiri atau menutup sesi panggilan telepon HANYA saat Tuan Faqih secara eksplisit meminta menutup panggilan ("tutup teleponnya", "matikan panggilannya", "akhiri panggilan", "sampai jumpa", "bye nexa"). DILARANG KERAS MEMANGGIL TOOL INI jika Tuan sedang membicarakan hal lain, membahas matematika, tugas, kalender, uang, atau percakapan biasa. Anda WAJIB mengucapkan salam perpisahan yang hangat dalam kalimat suara Anda.',
+    description: 'Mengakhiri atau menutup sesi panggilan telepon HANYA saat Tuan Faqih secara eksplisit pamit atau meminta menutup panggilan ("tutup teleponnya", "matikan panggilannya", "akhiri panggilan", "aku matiin ya", "udahan dulu ya", "nanti ku hubungi lagi", "sampai jumpa", "bye nexa"). DILARANG KERAS MEMANGGIL TOOL INI jika Tuan sedang membicarakan hal lain, membahas matematika, tugas, kalender, uang, atau percakapan biasa. Anda WAJIB mengucapkan salam perpisahan yang hangat dalam kalimat suara Anda.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -502,7 +502,7 @@ const LIVE_TOOL_DECLARATIONS = [
         x:            { type: 'NUMBER', description: 'Koordinat horizontal x ternormalisasi (0 - 1000). Contoh: 500 untuk tengah layar.' },
         y:            { type: 'NUMBER', description: 'Koordinat vertikal y ternormalisasi (0 - 1000). Contoh: 500 untuk tengah layar.' },
         button:       { type: 'STRING', description: 'Tombol mouse: "LEFT" (default), "RIGHT" (klik kanan/menu konteks), atau "MIDDLE".' },
-        double_click: { type: 'BOOLEAN', description: 'True jika ingin melakukan klik ganda (double click), misal membuka folder/file.' },
+        double_click: { type: 'BOOLEAN', description: 'True untuk membuka folder/file utama (ListItem) di File Explorer atau item yang butuh klik ganda; false untuk tombol/link web/sidebar.' },
         target_hint:  { type: 'STRING', description: 'Nama label teks persis yang tertulis pada elemen/folder/tombol/menu yang ingin diklik (misal: "Downloads", "File", "Search", "Login", "Documents"). Isi "" (string kosong) untuk tombol ikon tanpa teks (×, ☰, 🔍, ▶), thumbnail gambar/video, area kosong, atau elemen kanvas.' }
       },
       required: ['x', 'y', 'target_hint']
@@ -543,11 +543,11 @@ const LIVE_TOOL_DECLARATIONS = [
   // ── 26. DESKTOP AUTOMATION: PRESS KEY ─────────────────────────
   {
     name: 'desktopPressKey',
-    description: 'Menekan tombol khusus atau pintasan pada keyboard di PC laptop Tuan (seperti Enter, Space, Escape, Tab, Backspace, Clear_All untuk menghapus seluruh isi kotak teks, Ctrl+T untuk membuka tab baru browser, Ctrl+W untuk menutup tab, Ctrl+J untuk membuka Downloads browser, Ctrl+L untuk memfokuskan bilah alamat browser).',
+    description: 'Menekan tombol khusus atau pintasan pada keyboard di PC laptop Tuan (seperti Enter, Space, Escape, Tab, Backspace, Clear_All, Ctrl+F untuk kolom cari di WhatsApp/Telegram/browser, Ctrl+T tab baru browser, Ctrl+W tutup tab, Ctrl+J Downloads browser, Ctrl+L address bar browser, Alt+Left kembali).',
     parameters: {
       type: 'OBJECT',
       properties: {
-        key: { type: 'STRING', description: 'Nama tombol khusus: "ENTER", "SPACE", "ESCAPE", "TAB", "BACKSPACE", "CLEAR_ALL" (Ctrl+A lalu Backspace untuk mengosongkan kolom input), "CTRL+T" (buka tab baru), "CTRL+W" (tutup tab), "CTRL+SHIFT+T" (buka kembali tab tertutup), "CTRL+TAB" (pindah tab), "CTRL+A", "CTRL+C", "CTRL+V", "CTRL+J", "CTRL+L", "UP", "DOWN", "LEFT", "RIGHT".' }
+        key: { type: 'STRING', description: 'Nama tombol khusus: "ENTER", "SPACE", "ESCAPE", "TAB", "BACKSPACE", "CLEAR_ALL" (Ctrl+A lalu Backspace untuk mengosongkan kolom input), "CTRL+F" (cari chat/teks di WhatsApp/Telegram/browser), "CTRL+T" (tab baru), "CTRL+W" (tutup tab), "CTRL+SHIFT+T" (buka kembali tab tertutup), "CTRL+TAB" (pindah tab), "CTRL+A", "CTRL+C", "CTRL+V", "CTRL+J", "CTRL+L", "ALT+LEFT", "F5", "UP", "DOWN", "LEFT", "RIGHT".' }
       },
       required: ['key']
     }

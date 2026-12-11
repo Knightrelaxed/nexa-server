@@ -103,7 +103,8 @@ Seluruh perintah otomatisasi dieksekusi melalui fungsi `executeLiveTool` yang me
 ### 3.4. `desktopPressKey` (Penekanan Tombol Virtual & Shortcut)
 * **Deskripsi:** Menekan tombol fungsional keyboard atau kombinasi tombol khusus.
 * **Parameter:**
-  - `key`: `"ENTER"`, `"SPACE"`, `"ESCAPE"`, `"TAB"`, `"BACKSPACE"`, `"CTRL+C"`, `"CTRL+V"`, `"ALT+TAB"`, dll.
+  - `key`: `"ENTER"`, `"SPACE"`, `"ESCAPE"`, `"TAB"`, `"BACKSPACE"`, `"CTRL+F"` (kolom cari di WhatsApp/Telegram/browser), `"CTRL+T"`, `"CTRL+W"`, `"CTRL+J"`, `"CTRL+L"`, `"CTRL+C"`, `"CTRL+V"`, `"ALT+LEFT"`, `"F5"`, `"UP"`, `"DOWN"`, `"LEFT"`, `"RIGHT"`, dll.
+  - **Navigasi Chat/WebView2 (`WhatsApp`, Telegram, Discord):** Untuk mencari/membuka kontak atau grup, sistem mengutamakan pintasan `CTRL+F` -> `desktopTypeText(..., press_enter: true)` -> `DOWN`/`ENTER` sebelum klik UIA; jika UIA lambat, bridge otomatis menurunkan ke klik fisik berpenjaga Win32 + mengembalikan metadata Win32 pada `inspectScreenElements`.
   - `"CLEAR_ALL"`: mengosongkan kolom (`Ctrl+A` dilepas, lalu `Backspace`). Bila model mengirim `BACKSPACE`/`DELETE` tunggal saat Tuan meminta menghapus/membersihkan, server menaikkannya menjadi `CTRL+A+BACKSPACE`, yang di bridge juga dijalankan dua tahap.
 
 ### 3.5. `highlightElement` (Sorotan Bounding Box Visual)
@@ -129,11 +130,13 @@ Seluruh perintah otomatisasi dieksekusi melalui fungsi `executeLiveTool` yang me
 * **`getOpenWindows()`:** Mengambil daftar seluruh jendela aplikasi pengguna yang sedang terbuka di layar desktop (`title`, `process_name`, `pid`, `is_foreground`).
 * **`focusWindow(target)`:** Mengirim `FOCUS_WINDOW` untuk beralih ke jendela yang sudah terbuka (`"Chrome"`, `"Nexa Bridge"`, `"File Explorer"`, dll.) tanpa membuka jendela duplikat via `launchApp`.
 
-### 3.8b. Closed-Loop Structured Feedback (Fase 1–4)
-* **Fase 1 — Rich Failure Payload pada `desktopClick`:** Ketika `DESKTOP_CLICK` gagal, `Live_Tool_Registry.js` meneruskan `error`, `active_window`, daftar hingga 8 `nearby_controls` (`0..1000`), dan `suggested_action` ke Gemini Live agar model langsung mengoreksi target tanpa menebak koordinat berulang.
-* **Fase 2 — `inspectScreenElements(query?, region?, max_items?)`:** Tool *read-only* (`INSPECT_SCREEN_ELEMENTS`) untuk membaca daftar kontrol UIA teratas pada jendela aktif (mendukung Tier-2 `Text` pada SPA modern, maks 30 item).
+### 3.8b. Closed-Loop Structured Feedback, Serialisasi Lintas-Frame & Ketahanan Audio (`Live_Voice_Engine.js`)
+* **Fase 1 — Rich Failure Payload pada `desktopClick`:** Ketika `DESKTOP_CLICK` gagal, `Live_Tool_Registry.js` meneruskan `error`, `active_window`, daftar hingga 8 `nearby_controls` (`0..1000`), dan `suggested_action` ke Gemini Live agar model langsung mengoreksi target tanpa menebak koordinat berulang. Pada jendela WinUI/WebView2 berat (mis. `WhatsApp.Root.exe`), bridge memakai isolasi bypass per-PID (cooldown 30s) dan *guarded physical fallback* bila scan UIA timeout sebelum aktuasi.
+* **Fase 2 — `inspectScreenElements(query?, region?, max_items?)`:** Tool *read-only* (`INSPECT_SCREEN_ELEMENTS`) untuk membaca daftar kontrol UIA teratas pada jendela aktif (mendukung Tier-2 `Text` pada SPA modern, maks 30 item). Saat UIA timeout/cooldown, bridge mengembalikan metadata Win32 jendela aktif (`uia_available: false`) dan panduan `CTRL+F` / klik visual tanpa memicu loop error.
 * **Fase 3 — `controlBridgeUi(action)`:** Tool allow-listed (`BRIDGE_UI_CONTROL`) untuk mengendalikan UI internal Nexa Bridge (`OPEN_SETTINGS`, `CLOSE_SETTINGS`, `ENTER_FULLSCREEN`, `EXIT_FULLSCREEN`, `TOGGLE_FULLSCREEN`, `FOCUS_BRIDGE`) secara aman tanpa menembus `GUARD_OWN_PROCESS`.
 * **Fase 4 — `getRecentDiagnostics(limit?, only_failures?)`:** Tool *read-only* on-demand (`GET_RECENT_DIAGNOSTICS`) untuk membaca hingga 10 entri ring buffer diagnostik ter-redaksi di RAM (0 overhead token selama sesi normal).
+* **Serialisasi Tool Lintas-Frame (`_desktopToolChain`):** Aksi desktop diserialisasikan memakai mutex sesi sehingga panggilan `desktopClick` + `desktopTypeText` yang dikirim dalam dua frame `toolCall` terpisah tetap menunggu hasil klik; bila `desktopClick` gagal, `desktopTypeText` otomatis dilewati (`SKIPPED`) selama 5 detik sampai fokus berhasil dipulihkan (`desktopClick`/`focusWindow`/`CTRL+F`/giliran suara baru).
+* **Sinkronisasi `interrupted` & Peak RMS Sliding-Window (`2.5s`):** Sinyal `serverContent.interrupted` dari Google Live selalu menyinkronkan status turn server/klien (mencegah Nexa membisu setelah kalimat terpotong di server), dan filter phantom ASR memakai puncak energi RMS jendela 2,5 detik (`_recentVocalRmsPeak`) agar ucapan pendek valid (`"Close."`, `"Lagi."`, `"Yo."`) yang transkripnya datang terlambat tetap tercatat.
 * **Hardening Gateway (`gateway.js`):** Error protokol klien WebSocket (`WS_ERR_EXPECTED_MASK` / `WS_ERR_*`) kini mengakhiri soket korup secara bersih tanpa memicu alarm merah palsu di Pulse Monitor untuk gangguan jaringan tunggal, dan tetap tereskalasi otomatis bila terjadi burst (`>= 3` dalam 5 menit).
 
 ### 3.9. `taskView` (Windows Task View)

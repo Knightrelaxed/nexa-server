@@ -294,7 +294,7 @@ async function _tryProactiveTaskSuggestion(summary) {
  */
 async function handleCalendarIntent(extractedData, rawUserText = '') {
   let { action, summary, start, end, eventId, description, location, reminder_minutes, recurrence, color_id, with_meet, events, semester_start, semester_end, until_date, count } = extractedData;
-  console.log(`[AGENDA] Executing Calendar Intent: ${action} | summary: "${summary}"`);
+  console.log(`[AGENDA] Executing Calendar Intent: ${action} | summary: "${summary || '-'}"`);
 
   // Sanitize hallucinated summaries in READ actions
   if (summary && typeof summary === 'string' && ['READ', 'READ_TODAY', 'READ_TOMORROW', 'READ_UPCOMING'].includes(action)) {
