@@ -17,6 +17,7 @@ Dokumen ini mencatat secara menyeluruh hasil riset, uji coba *deployment*, serta
 | **Back4App Containers** | Docker Container PaaS | *Free Plan* hanya memberikan **Temporary URL (kedaluwarsa dalam 60 menit)**; butuh upgrade berbayar untuk URL permanen. | ❌ Tidak Viable untuk Webhook |
 | **Oracle Cloud (Always Free)** | Enterprise Cloud VPS | Validasi 2-Tahap: Lolos verifikasi bank ($1), namun gagal di *Oracle Policy Validation* karena kartu debit tabungan murni tanpa limit kredit diblokir. Wajib Kartu Kredit fisik. | ❌ Terkendala Kebijakan Kartu Kredit |
 | **InstaBox (instabox.sh)** | MicroVM Sandbox | Spesifikasi besar (4 vCPU / 8 GiB RAM), namun dibatasi mati paksa maksimal 8 jam (*max-run limit*) dan hukuman *cooldown* bertingkat hingga 2+ jam. | ❌ Tidak Viable untuk 24/7 Server |
+| **Altare Cloud (altare.gg)** | Heliactyl / Pterodactyl Sandbox | Berhasil diklaim di node Singapura (`sg-sgp11`) dengan spek 4 GiB RAM, 40 GiB Disk, Ubuntu 24.04 LTS, akses root SSH (port 25319) tanpa kartu kredit. | 🟢 Berhasil Diklaim (Tersedia Cadangan) |
 
 ---
 
@@ -113,6 +114,26 @@ Dokumen ini mencatat secara menyeluruh hasil riset, uji coba *deployment*, serta
 
 ---
 
+### 10. Altare Cloud (console.altare.gg)
+* **Karakteristik Asli:** Platform *Cloud Developer Sandbox* berbasis Heliactyl Next dan daemon Pterodactyl.
+* **Keberhasilan Registrasi & Klaim:**
+  * Berhasil diklaim pada **22 November 2026** tanpa kartu debit/kredit.
+  * Node: **`sg-sgp11`** (Singapore Data Center: latensi ~10-20 ms ke Indonesia).
+  * Spesifikasi Aktif: **4 GiB RAM, 125% CPU, 40 GiB Disk, OS Ubuntu 24.04 LTS**.
+  * Akses: Mendukung **root shell** dan **SSH port forwarding** langsung (`ssh root@sg-sgp11.tryaltare.ai -p 25319` -> IP `5.44.249.212`).
+  * Live Telemetry: Terverifikasi sukses login via PowerShell (22 Nov 2026, 22:01 WIB), persistensi data aktif, OS Ubuntu 24.04.5 LTS.
+* **Temuan Teknis & Karakteristik Arsitektur:**
+  1. **Tantangan Saat Pembuatan (High Contention & Race Conditions):**
+     * Node Thailand (`th-bkk04`) mengalami kehabisan kapasitas disk total (*0 GiB disk free [Full]*).
+     * Node Singapura `sg-sgp12` mengalami tabrakan alokasi port (*`Ptero POST /servers failed: 500 - allocation_id already taken`*) akibat kepadatan pengguna.
+     * Berhasil lolos mulus setelah dialihkan manual ke node **`sg-sgp11`**.
+  2. **Evaluasi untuk Kebutuhan N.E.X.A:**
+     * **Kelebihan:** Sangat prima untuk lab sandbox, *staging environment*, build runner, atau server pengujian fitur baru.
+     * **Limitasi Produksi:** Port SSH non-standar (port 25319), tidak memiliki IPv4 statis port 80/443 langsung (membutuhkan Cloudflare Tunnel jika ingin webhook HTTPS publik), serta potensi kebijakan *inactivity suspension* khas platform Heliactyl gratis.
+* **Status Kelayakan:** **TERSEDIA SEBAGAI SERVER CADANGAN / STAGING LAB**.
+
+---
+
 ## 📊 Kesimpulan Engineering & Realita Cloud 2026
 
 1. **Pengetatan Free-Tier Global:** Sejak 2024-2026, hampir seluruh penyedia infrastruktur cloud global (PaaS/VPS) telah menutup akses *pure-anonymous free tier* untuk mencegah botnet dan penyalahgunaan AI scraping. Kartu debit/kredit dijadikan instrumen utama verifikasi identitas (KYC).
@@ -134,17 +155,18 @@ Jika ingin mendapatkan server/VPS permanen tanpa terbentur limitasi gratisan yan
 ## 🚀 Rencana Selanjutnya: Migrasi ke GCP Always Free Tier (Pasca-Azure)
 
 ### 1. Status Saat Ini
-* **Infrastruktur Aktif:** N.E.X.A Server saat ini berjalan stabil di **Azure VPS** (`Standard_B2ats_v2` — 2 vCPU, 1 GB RAM) dengan konfigurasi PM2 yang sudah teroptimasi (`max_memory_restart: '650M'`, `node_args: '--max-old-space-size=512'`).
+* **Infrastruktur Aktif:** N.E.X.A Server saat ini berjalan stabil di **Azure VPS** (`Standard_B2ats_v2`: 2 vCPU, 1 GB RAM) dengan konfigurasi PM2 yang sudah teroptimasi (`max_memory_restart: '650M'`, `node_args: '--max-old-space-size=512'`).
 * **Strategi:** Mempertahankan Azure VPS hingga masa aktif / kuota kredit habis karena lingkungannya sudah sangat cocok dan stabil.
+* **Infrastruktur Cadangan (Staging):** Sandbox Altare Cloud Ubuntu 24.04 (4 GiB RAM, 40 GiB Disk) di Singapore siap digunakan untuk eksperimen dan replikasi data.
 
-### 2. Target Platform Berikutnya: Google Cloud Platform (GCP) — Always Free Tier
+### 2. Target Platform Berikutnya: Google Cloud Platform (GCP): Always Free Tier
 Ketika periode Azure berakhir, server akan dimigrasikan ke GCP Compute Engine yang memiliki kuota gratis selamanya:
 * **Spesifikasi Mesin:** 1x VM `e2-micro` (2 vCPU burstable, 1 GB RAM, 30 GB Disk).
 * **Pilihan Region Wajib (Always Free):** `us-central1` (Iowa), `us-east1` (South Carolina), atau `us-west1` (Oregon).
 * **Status Biaya:** **Always Free (Gratis Selamanya)**. Kredit $300 di awal hanya berlaku 90 hari untuk eksplorasi, tetapi VM `e2-micro` tetap berjalan gratis $0/bulan bahkan setelah masa 90 hari lewat (ada proteksi *No automatic charges*).
 
 ### 3. Checklist & Rekomendasi Teknis Saat Setup di GCP
-1. **Wajib Buat Swap Memory (2 GB – 4 GB):**
+1. **Wajib Buat Swap Memory (2 GB - 4 GB):**
    * RAM fisik `e2-micro` adalah 1 GB. Untuk mencegah *Out Of Memory (OOM) killer* saat menjalankan `npm install` atau proses berat, wajib alokasikan file Swap dari disk 30 GB (`fallocate -l 2G /swapfile`).
 2. **Pilihan Disk & Network:**
    * Pilih **Standard Persistent Disk** (maksimal 30 GB, jangan SSD).
